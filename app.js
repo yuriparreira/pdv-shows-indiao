@@ -17,6 +17,11 @@ const today = () => { const d = new Date(); d.setMinutes(d.getMinutes() - d.getT
 const norm = s => String(s ?? '').normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/[^\x20-\x7e]/g, '').toLowerCase().trim();
 const vibrate = ms => { try { navigator.vibrate && navigator.vibrate(ms); } catch (e) { } };
 const UFS = 'AC AL AM AP BA CE DF ES GO MA MG MS MT PA PB PE PI PR RJ RN RO RR RS SC SE SP TO'.split(' ');
+// v1.21 · tipo de evento por show (pedido do Yuri, 28/11): para saber que tipo de evento fatura mais
+const TIPOS_EVENTO = ['Balada / casa de show', 'Festa de cidade ou prefeitura', 'Exposição agropecuária', 'Rodeio / festa do peão', 'Carnaval', 'Festival', 'Evento fechado / corporativo', 'Outro'];
+const tipoEv = s => !s || !s.tipo ? '' : s.tipo === 'Outro' && s.tipoOutro ? 'Outro: ' + s.tipoOutro : s.tipo;
+const evTxt = s => [tipoEv(s), s && s.evento].filter(Boolean).join(' · ');
+const optTipos = (v = '') => `<option value="">— tipo de evento —</option>${TIPOS_EVENTO.map(t => `<option ${t === v ? 'selected' : ''}>${t}</option>`).join('')}`;
 const FORMAS = [
   { id: 'pix', nome: 'Pix', cls: 'pix' }, { id: 'credito', nome: 'Crédito', cls: 'cre' },
   { id: 'debito', nome: 'Débito', cls: 'deb' }, { id: 'dinheiro', nome: 'Dinheiro', cls: 'din' },
@@ -573,6 +578,7 @@ function blocoShow(n, data, uf = '') {
     <label class="f">Cidade<input class="i" name="cidade" required autocomplete="off"></label>
     <div class="grid2"><label class="f">UF<select class="i" name="uf" required><option value="">--</option>${UFS.map(u => `<option ${u === uf ? 'selected' : ''}>${u}</option>`).join('')}</select></label>
     <label class="f">Data<input class="i" type="date" name="data" value="${data}" required></label></div>
+    <label class="f">Tipo de evento (pode deixar para depois)<select class="i" name="tipo">${optTipos()}</select></label>
     <label class="f">Evento / local (opcional)<input class="i" name="evento" placeholder="ex.: Rodeio de Arapongas"></label></div>`;
 }
 function vConfig() {
@@ -960,7 +966,7 @@ function tRelatorio(l) {
     <label class="btn block" style="margin-top:10px">${inf ? 'Trocar' : 'Conferir com'} extrato da InfinitePay<input type="file" accept=".xls,.xlsx,.csv" class="hide" data-in="infinite"></label>
     ${inf ? `<p class="small muted">${inf.n} transações aprovadas entre ${fmtDT(inf.de)} e ${fmtDT(inf.ate)}.</p>` : `<p class="small muted">Exporte as transações do período no app da InfinitePay e importe aqui. Taxas estimadas pelo PDV: <b>${brl(taxasPdv(l))}</b> (líquido estimado ${brl(r.liq - taxasPdv(l))}).</p>`}</div>
   ${cardInfinite(l)}
-  <div class="card"><h2>Por show</h2>${sh.map(s => { const x = resumo(l, s.id); return `<div class="line"><div class="grow"><b>${esc(s.cidade)}/${s.uf}</b><div class="muted small">${fmtD(s.data)}${s.evento ? ' · ' + esc(s.evento) : ''}</div></div><div style="text-align:right"><b>${brl(x.liq)}</b><div class="muted small">${x.n} vendas · ${x.pecas} pç</div></div></div>`; }).join('')}</div>
+  <div class="card"><h2>Por show</h2>${sh.map(s => { const x = resumo(l, s.id); return `<div class="line"><div class="grow"><b>${esc(s.cidade)}/${s.uf}</b><div class="muted small">${fmtD(s.data)}${evTxt(s) ? ' · ' + esc(evTxt(s)) : ''}</div></div><div style="text-align:right"><b>${brl(x.liq)}</b><div class="muted small">${x.n} vendas · ${x.pecas} pç</div></div></div>`; }).join('')}</div>
   ${l.status !== 'fechado' ? '<div class="warn">O relatório final sai depois da contagem e do fechamento. Antes disso, é parcial.</div>' : ''}
   <button class="btn primary block" data-a="pdf">Gerar PDF ${l.status === 'fechado' ? 'final' : 'parcial'}</button>
   <div class="card" style="margin-top:12px"><h2>Arquivos para importar no Tiny</h2>
@@ -1029,7 +1035,11 @@ function shShow() {
   const l = lote(); const at = showAtual(l);
   return `<div class="row"><h3 class="grow">Show atual</h3><button class="iconbtn" data-a="fechar">✕</button></div>
   <p class="muted small">As vendas entram no show marcado. Troque ao chegar na próxima cidade; a carga continua a mesma do lote.</p>
-  ${(l.shows || []).map(s => `<button class="card" style="width:100%;text-align:left;${at && at.id === s.id ? 'border:2px solid var(--orange)' : ''}" data-a="usarShow" data-id="${s.id}"><div class="row"><b class="grow">${at && at.id === s.id ? '📍 ' : ''}${esc(s.cidade)}/${s.uf} · ${fmtD(s.data)}</b>${at && at.id === s.id ? '<span class="pill aberto">ATUAL</span>' : ''}</div><div class="muted small">${esc(s.evento || '')}</div></button>`).join('')}
+  ${(l.shows || []).map(s => { const pode = l.status === 'aberto' || gestor();
+    return `<button class="card" style="width:100%;text-align:left;margin-bottom:4px;${at && at.id === s.id ? 'border:2px solid var(--orange)' : ''}" data-a="usarShow" data-id="${s.id}"><div class="row"><b class="grow">${at && at.id === s.id ? '📍 ' : ''}${esc(s.cidade)}/${s.uf} · ${fmtD(s.data)}</b>${at && at.id === s.id ? '<span class="pill aberto">ATUAL</span>' : ''}</div><div class="muted small">${esc(evTxt(s)) || (s.tipo ? '' : '⚠️ falta o tipo de evento')}</div></button>
+    <div style="margin:0 0 14px"><select class="i" data-in="tipoEv" data-id="${s.id}" ${pode ? '' : 'disabled'} aria-label="Tipo de evento de ${esc(s.cidade)}">${optTipos(s.tipo)}</select>
+    ${s.tipo === 'Outro' ? `<input class="i" style="margin-top:6px" data-in="tipoOutro" data-id="${s.id}" ${pode ? '' : 'disabled'} placeholder="Qual tipo de evento?" value="${esc(s.tipoOutro || '')}">` : ''}</div>`; }).join('')}
+  <p class="muted small">O tipo de evento pode ser trocado a qualquer momento enquanto o lote está aberto (depois do fechamento, só o gestor).</p>
   <button class="btn block" style="margin-bottom:12px" data-a="exportarCaixa">Enviar minhas vendas (caixa) para o principal</button>
   ${gestor() ? `<div class="card"><h2>Gestão do lote</h2><p class="muted small">Carga atual: ${Object.values(l.carga || {}).reduce((a, b) => a + b, 0)} peças · ${esc(l.cargaArquivo || (l.cargaManual ? 'contada no app' : 'sem carga'))}</p>
     ${l.status !== 'fechado' && Object.keys(l.carga || {}).length ? `<button class="btn block" style="margin-bottom:8px" data-a="reimportarCarga">Reimportar carga (CSV ou PDF do Tiny)</button>` : ''}
@@ -1037,6 +1047,7 @@ function shShow() {
   ${l.status === 'aberto' ? `<form data-f="novoShow" class="card"><h2>Adicionar show</h2>
     <label class="f">Cidade<input class="i" name="cidade" required></label>
     <div class="grid2"><label class="f">UF<select class="i" name="uf" required><option value="">--</option>${UFS.map(u => `<option ${at && at.uf === u ? 'selected' : ''}>${u}</option>`).join('')}</select></label><label class="f">Data<input class="i" type="date" name="data" value="${dataNoite()}" required></label></div>
+    <label class="f">Tipo de evento<select class="i" name="tipo">${optTipos()}</select></label>
     <label class="f">Evento / local<input class="i" name="evento"></label><button class="btn primary block">Adicionar e usar</button></form>` : ''}`;
 }
 function shPerfil() {
@@ -1335,12 +1346,12 @@ document.addEventListener('submit', async ev => {
     Sinc.ciclo(); S.view = 'home'; render(); toast('Salvo'); }
   if (k === 'novoLote') {
     if (!S.cfg.vendedor) { S.cfg.vendedor = fd.get('resp'); saveCfg(); }
-    const cs = fd.getAll('cidade'), us = fd.getAll('uf'), ds = fd.getAll('data'), es = fd.getAll('evento');
-    const shows = cs.map((c, i) => ({ id: uid(), cidade: c.trim(), uf: us[i], data: ds[i], evento: (es[i] || '').trim() })).sort((a, b) => a.data.localeCompare(b.data));
+    const cs = fd.getAll('cidade'), us = fd.getAll('uf'), ds = fd.getAll('data'), es = fd.getAll('evento'), ts = fd.getAll('tipo');
+    const shows = cs.map((c, i) => ({ id: uid(), cidade: c.trim(), uf: us[i], data: ds[i], evento: (es[i] || '').trim(), tipo: ts[i] || '' })).sort((a, b) => a.data.localeCompare(b.data));
     const l = { id: uid(), pedido: fd.get('pedido').trim(), resp: fd.get('resp').trim(), equipeIds: fd.getAll('equipeIds'), equipe: fd.getAll('equipeIds').length ? fd.getAll('equipeIds').map(id => S.equipe.find(p => p.id === id)?.nome).filter(Boolean).join(', ') : (fd.get('equipe') || '').trim(), shows, showAtual: shows[0].id, carga: {}, retorno: {}, obsDif: {}, status: 'aberto', criado: now(), seq: 0 };
     S.lotes.push(l); await saveLote(l); S.loteId = l.id; S.view = 'lote'; S.tab = 'vender'; render();
   }
-  if (k === 'novoShow') { const l = lote(); const sh = { id: uid(), cidade: fd.get('cidade').trim(), uf: fd.get('uf'), data: fd.get('data'), evento: fd.get('evento').trim() }; l.shows.push(sh); l.showAtual = sh.id; await saveLote(l); S.sheet = null; render(); toast(`Agora vendendo em ${sh.cidade}/${sh.uf}`); }
+  if (k === 'novoShow') { const l = lote(); const sh = { id: uid(), cidade: fd.get('cidade').trim(), uf: fd.get('uf'), data: fd.get('data'), evento: fd.get('evento').trim(), tipo: fd.get('tipo') || '' }; l.shows.push(sh); l.showAtual = sh.id; await saveLote(l); S.sheet = null; render(); toast(`Agora vendendo em ${sh.cidade}/${sh.uf}`); }
   if (k === 'mov') salvarMov(fd);
   if (k === 'retro') { const l = lote(); const sel = fd.get('nome') || ''; const p = equipeAtiva().find(x => x.id === sel);
     let nome = p ? p.nome : sel.startsWith('nome:') ? sel.slice(5) : ''; if (!p && (sel === '__outro' || (fd.get('outro') || '').trim())) nome = (fd.get('outro') || '').trim();
@@ -1375,6 +1386,9 @@ document.addEventListener('input', async ev => {
 });
 document.addEventListener('change', async ev => {
   const t = ev.target;
+  if (t.dataset.in === 'tipoEv' || t.dataset.in === 'tipoOutro') { const l = lote(); const s = (l.shows || []).find(x => x.id === t.dataset.id); if (!s) return;
+    if (t.dataset.in === 'tipoEv') { s.tipo = t.value; if (t.value !== 'Outro') delete s.tipoOutro; } else s.tipoOutro = t.value.trim();
+    await saveLote(l); renderSheet(); toast('Tipo de evento salvo'); return; }
   if (t.dataset.in === 'despCat') { S.sheet = { k: 'despesa', cat: t.value }; renderSheet(); return; }
   if (t.dataset.in === 'despTipo') { S.sheet = { ...S.sheet, k: 'despesa', cat: document.querySelector('#sheet [name=cat]').value, tipo: t.value }; renderSheet(); return; }
   if (t.dataset.in === 'ajCat') { S.sheet = { ...S.sheet, k: 'ajuste', cat: t.value }; renderSheet(); return; }
@@ -1588,7 +1602,7 @@ function relatorioHTML(l) {
     <tr class="mc"><td class="l">= Resultado do show (margem de contribuição)</td><td>${brl(c.mc)}</td><td class="pc">${pct(c.mc, c.rec)}</td></tr></tbody></table>`;
   const cardShow = (c, comRecebimento) => { const s = showsPorId[c.id]; const x = s ? resumo(l, s.id) : r; const bon = s ? movs.filter(m => m.showId === s.id).reduce((q, m) => q + m.qtd, 0) : soma(bonif, y => y.mov);
     const ajusteVenda = c.rec - x.liq;
-    return `<div class="sc${c.mc < 0 ? ' prej' : ''}"><div class="ch"><div><div class="c">${s ? esc(s.cidade) + '/' + s.uf : 'Total do lote'}</div><div class="d">${s ? fmtD(s.data) + (s.evento ? ' · ' + esc(s.evento) : '') : shows.length + ' shows'}</div></div>
+    return `<div class="sc${c.mc < 0 ? ' prej' : ''}"><div class="ch"><div><div class="c">${s ? esc(s.cidade) + '/' + s.uf : 'Total do lote'}</div><div class="d">${s ? fmtD(s.data) + (evTxt(s) ? ' · ' + esc(evTxt(s)) : '') : shows.length + ' shows'}</div></div>
       <div class="res"><span>Resultado</span><b class="${c.mc < 0 ? 'neg' : ''}">${brl(c.mc)}</b><small>${pct(c.mc, c.rec)} da receita</small></div></div>
       <div class="cols"><div class="fat"><span class="lbl">Faturamento</span><div class="v">${brl(c.rec)}</div>
         <div class="m"><b>${x.n}</b> vendas · <b>${x.pecas}</b> peças · ticket <b>${brl(x.ticket)}</b>${bon ? ` · <b>${bon}</b> bonif.` : ''}${x.desc ? ` · descontos <b>${brl(x.desc)}</b>` : ''}</div>
@@ -1602,7 +1616,7 @@ function relatorioHTML(l) {
   <div class="sec">1 · Resultado comercial</div>
   <div class="k"><div><b>${brl(M.tot.rec)}</b>faturamento${M.conf ? ' conferido' : ' (PDV)'}</div><div><b>${F.f.concluido || !F.faltaInformar.length ? brl(F.realTotal) : '—'}</b>recebido de fato</div>
     <div class="hl"><b class="${M.tot.mc < 0 ? 'neg' : ''}">${brl(M.tot.mc)}</b>resultado do lote (${pct(M.tot.mc, M.tot.rec)})</div><div><b>${r.pecas} pç · ${brl(r.ticket)}</b>peças vendidas · ticket médio</div></div>
-  <table class="lote"><tr><td class="l">Shows</td><td class="l">${shows.map(s => `${esc(s.cidade)}/${s.uf} (${fmtD(s.data)}${s.evento ? ', ' + esc(s.evento) : ''})`).join('; ')}</td></tr>
+  <table class="lote"><tr><td class="l">Shows</td><td class="l">${shows.map(s => `${esc(s.cidade)}/${s.uf} (${fmtD(s.data)}${evTxt(s) ? ', ' + esc(evTxt(s)) : ''})`).join('; ')}</td></tr>
   <tr><td class="l">Responsável / equipe</td><td class="l">${esc(l.resp)}${l.equipe ? ' · ' + esc(l.equipe) : ''}</td></tr>
   <tr><td class="l">Carga</td><td class="l">${Object.values(l.carga || {}).reduce((s, v) => s + v, 0)} peças · vendidas ${r.pecas} · bonificadas ${soma(bonif, x => x.mov)} · perdas ${soma(perdas, x => x.perda)} · sobras ${soma(sobras, x => x.sobra)} · retorno ${soma(dev, x => x.ret)}</td></tr></table>
 
