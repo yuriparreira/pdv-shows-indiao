@@ -1,9 +1,10 @@
 // Service worker: guarda o app para abrir sem internet e as fotos dos produtos.
-const APP = 'pdv-app-v36';
+const APP = 'pdv-app-v37';
 const FOTOS = '6c763daa8b'; // versão das miniaturas (atualizada por fotos/gerar_miniaturas.py)
 const ARQ = ['./', 'index.html', 'app.js', 'manifest.webmanifest', 'icon.svg',
   'marca/logo-negativo.svg', 'marca/logo-positivo.svg', 'marca/JockeyOne-Regular.ttf', 'marca/FamiljenGrotesk-VariableFont_wght.ttf',
   'https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js',
+  'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.js',
   'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js', 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js'];
 self.addEventListener('install', e => {
   // guarda o app e todas as miniaturas dos produtos: funcionam offline desde a instalação
@@ -28,7 +29,7 @@ self.addEventListener('fetch', e => {
     return;
   }
   // sincronização e outros serviços externos passam direto (nunca vão para o cache)
-  if (u.origin !== location.origin && u.hostname !== 'cdnjs.cloudflare.com') return;
+  if (u.origin !== location.origin && u.hostname !== 'cdnjs.cloudflare.com' && u.hostname !== 'cdn.jsdelivr.net') return;
   // app: rede primeiro, revalidando com o servidor (versão nova chega na primeira abertura com internet); offline usa o cache
   const req = r.mode === 'navigate' ? new Request(r.url, { cache: 'no-cache', credentials: 'same-origin' }) : (u.origin === location.origin ? new Request(r, { cache: 'no-cache' }) : r);
   e.respondWith(fetch(req).then(res => { if (res.ok || res.type === 'opaque') { const cp = res.clone(); caches.open(APP).then(c => c.put(r.url, cp)); } return res; })
