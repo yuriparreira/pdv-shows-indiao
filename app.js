@@ -448,6 +448,30 @@ async function importarCustos(file) {
   S.custos = t; S.custosInfo = { em: now(), arq: file.name }; await DB.put('meta', { k: 'custos', v: t, em: S.custosInfo.em, arq: file.name });
   return n;
 }
+// v1.7 (09/12/2026): catálogo e tabela "Shows e Eventos" direto do Tiny pela API (função pdv-catalogo no Supabase, a mesma base do CRM).
+// A chave é a mesma da sincronização (⚙). Cada celular busca a própria cópia: não sobe à planilha. A planilha do Tiny continua como reserva.
+const TINY_CAT = 'https://lnihrsdpogrtoqodbmtu.supabase.co/functions/v1/pdv-catalogo';
+async function catalogoTiny(forcar) {
+  if (!S.cfg.sincChave) throw new Error('Configure a sincronização em ⚙: a mesma chave libera o catálogo do Tiny.');
+  if (!navigator.onLine) throw new Error('Sem internet');
+  const r = await fetch(TINY_CAT, { method: 'POST', headers: { 'Content-Type': 'application/json', 'x-pdv-chave': S.cfg.sincChave }, body: JSON.stringify({ acao: forcar ? 'atualizar' : 'catalogo' }) });
+  const d = await r.json().catch(() => ({}));
+  if (!r.ok || !d.ok) throw new Error(d.erro || ('erro ' + r.status));
+  const lista = []; let novos = 0;
+  for (const x of d.produtos || []) {
+    const velho = S.produtos.get(x.sku);
+    const p = { ...(velho || {}), sku: x.sku, id: x.id, descricao: x.descricao, preco: x.preco, promo: x.promo, custo: x.custo, img: x.img || velho?.img || '',
+      pai: x.pai || '', var: Object.keys(x.var || {}).length ? x.var : (velho?.var || parseVar('', x.sku)), cat: x.cat || velho?.cat || '' };
+    if (!velho) novos++; S.produtos.set(x.sku, p); lista.push(p);
+  }
+  if (lista.length) await DB.bulk('produtos', lista, true);
+  const em = d.em || now();
+  S.cfg.catalogoEm = em; S.cfg.tinyEm = now(); saveCfg();
+  Sinc.st.catVer = em; Sinc.st.catFull = true; Sinc.salvar();
+  const t = d.tabela || {}; const nt = Object.keys(t).length;
+  if (nt) { const emT = d.precos_em || em; S.tabela = t; S.tabelaInfo = { em: emT, arq: 'Tiny · lista Shows e Eventos' }; await DB.put('meta', { k: 'tabela', v: t, em: emT, arq: S.tabelaInfo.arq }, true); }
+  return { n: lista.length, novos, tabela: nt };
+}
 async function importarTabela(file) {
   const abas = await lerPlanilha(file); let n = 0; const t = {};
   for (const aba of abas) { const L = aba.linhas; if (!L.length) continue; const m = mapear(L);
@@ -618,14 +642,16 @@ function vConfig() {
   <button class="btn block" data-a="enviarConfig">Enviar configuração</button></div>
   <div class="card"><h2>Armazenamento</h2><p class="muted small" id="persist">Verificando…</p>
   <button class="btn block" data-a="backupTudo">Baixar backup completo</button></div>
-  <p class="muted small">Versão 1.6 · ${Sinc.ativo() ? 'Sincronizando com a planilha da Indião quando houver internet.' : 'Os dados ficam só neste aparelho até você exportar.'}</p></main>`}`;
+  <p class="muted small">Versão 1.7 · ${Sinc.ativo() ? 'Sincronizando com a planilha da Indião quando houver internet.' : 'Os dados ficam só neste aparelho até você exportar.'}</p></main>`}`;
 }
 function vCatalogo() {
   const ps = [...S.produtos.values()]; const mods = agrupar(ps);
   return topo('Catálogo', `${ps.length} SKUs · ${mods.length} modelos`, true) + `<main>
   <div class="card"><h2>Atualizar do Tiny</h2>
-  <p class="muted small">No Tiny: Cadastros › Produtos › Exportar (planilha). O app lê SKU, descrição, variações, preço e a URL da foto. ${S.cfg.catalogoEm ? 'Última atualização: ' + fmtDT(S.cfg.catalogoEm) : ''}</p>
-  <label class="btn primary block">Importar planilha do Tiny<input type="file" accept=".xls,.xlsx,.csv" class="hide" data-in="catalogo"></label>
+  <p class="muted small">Com internet, o app busca sozinho no Tiny (a cada 6 horas) o catálogo e a tabela "Shows e Eventos". ${S.cfg.catalogoEm ? 'Catálogo de ' + fmtDT(S.cfg.catalogoEm) + '.' : ''} ${S.cfg.tinyEm ? 'Última busca neste celular: ' + fmtDT(S.cfg.tinyEm) + '.' : ''}</p>
+  <button class="btn primary block" data-a="catalogoTiny">Atualizar do Tiny agora</button>
+  <p class="muted small" style="margin-top:10px">Reserva (sem a busca automática): no Tiny, Cadastros › Produtos › Exportar (planilha), e importe aqui.</p>
+  <label class="btn block">Importar planilha do Tiny<input type="file" accept=".xls,.xlsx,.csv" class="hide" data-in="catalogo"></label>
   <p class="muted small" style="margin-top:10px">Fotos: ${Object.keys(S.miniaturas.skus || {}).length} SKUs com miniatura guardada no app (funcionam offline${S.miniaturas.gerado ? ', geradas em ' + fmtDT(S.miniaturas.gerado) : ''}). Foto nova ou trocada no Tiny entra rodando o script de miniaturas (fotos/ROTINA-FOTOS.md).</p>
   <button class="btn block" data-a="baixarFotos">Guardar fotos do Tiny dos SKUs sem miniatura</button>
   <p class="muted small" id="fotosStatus"></p></div>
@@ -1141,6 +1167,7 @@ function toast(msg, undo, err) {
 
 // ---------- ações ----------
 const A = {
+  catalogoTiny: async () => { toast('Buscando no Tiny…'); try { const r = await catalogoTiny(true); toast(`Tiny: ${r.n} SKUs (${r.novos} novos) · ${r.tabela} preços de show`); } catch (e) { toast('Não consegui atualizar do Tiny: ' + e.message, null, true); } render(); },
   ir: e => { S.view = e.dataset.v; render(); if (S.view === 'config') checarPersist(); },
   voltar: () => { if (S.view === 'lote') { S.view = 'home'; S.loteId = null; } else S.view = 'home'; S.sheet = null; render(); },
   abrirLote: e => { S.loteId = e.dataset.id; S.view = 'lote'; S.tab = 'vender'; S.cart = []; S.cartDesc = 0; S.contagemRevelada = false; render(); wake(); },
@@ -1770,6 +1797,9 @@ addEventListener('online', () => { render(); Sinc.ciclo(); }); addEventListener(
   const sc = meta.find(m => m.k === 'sinc'); if (sc) Sinc.st = { ...Sinc.st, ...sc.v }; Sinc.cont = Math.max(0, ...Object.values(Sinc.st.pend));
   render(); Tap.aplicar();
   setInterval(() => { if (document.visibilityState === 'visible') Sinc.ciclo(); }, 15000); Sinc.ciclo();
+  const tinyVelho = () => !S.cfg.tinyEm || Date.now() - new Date(S.cfg.tinyEm).getTime() > 6 * 3600e3;
+  const tinyAuto = () => { if (S.cfg.sincChave && navigator.onLine && tinyVelho()) catalogoTiny(false).then(() => { if (['catalogo', 'home'].includes(S.view)) render(); }).catch(() => { }); };
+  setTimeout(tinyAuto, 4000); setInterval(tinyAuto, 30 * 60000);
   if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => { });
   try { navigator.storage && navigator.storage.persist && navigator.storage.persist(); } catch (e) { }
 })();
