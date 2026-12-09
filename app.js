@@ -71,7 +71,23 @@ const DB = {
 // celulares voltam a cada 15 s. Sem internet, as mudanças ficam pendentes e sobem quando o sinal voltar.
 const Sinc = {
   st: { seq: 0, pend: {}, ultimo: null, catVer: '' }, rodando: false, erro: '', timer: null, partes: {}, cont: 0,
-  ativo() { return !!(S.cfg.sincUrl && S.cfg.sincChave); },
+  // v2.0 (09/12/2026, etapa 3): o servidor é o Supabase (mesmo protocolo da planilha). Acesso pelo login do CRM ou pela chave.
+  // Enquanto "Copiar para a planilha" estiver ligado, cada envio também vai para a planilha Google (reserva dos primeiros shows).
+  ativo() { return !!(S.cfg.conta || S.cfg.sincChave); },
+  copiaPlanilha() { return !!(S.cfg.sincUrl && S.cfg.sincChave && S.cfg.planilhaCopia !== false); },
+  // troca de servidor (planilha → Supabase): recomeça a leitura do zero e sobe uma vez tudo o que existe neste aparelho
+  migrar() {
+    if (this.st.servidor === 'supabase') return;
+    S.lotes.forEach(l => this.st.pend['lote:' + l.id] = ++this.cont); S.vendas.forEach(v => this.st.pend['venda:' + v.id] = ++this.cont); S.movs.forEach(m => this.st.pend['mov:' + m.id] = ++this.cont);
+    if (Object.keys(S.tabela).length) this.st.pend['tabela:atual'] = ++this.cont; if ((S.equipe || []).length) this.st.pend['equipe:atual'] = ++this.cont;
+    if (Object.keys(S.custos || {}).length) this.st.pend['custos:atual'] = ++this.cont;
+    this.st.seq = 0; this.st.servidor = 'supabase'; this.salvar();
+  },
+  async rpc(fn, args) {
+    const c = Conta.cli(); if (!c) throw new Error('sem a biblioteca do servidor (abra com internet)');
+    const { data, error } = await c.rpc(fn, { ...args, p_chave: S.cfg.sincChave || null });
+    if (error) throw new Error(error.message); if (!data?.ok) throw new Error(data?.erro || 'falha no servidor'); return data;
+  },
   marcar(store, obj) {
     let chave = null;
     if (store === 'lotes') chave = 'lote:' + obj.id;
@@ -108,8 +124,8 @@ const Sinc = {
       const lote = []; let tam = 0;
       while (fila.length && (lote.length < 40) && (tam < 300000 || !lote.length)) { const it = fila.shift(); lote.push(it); tam += it[1].json.length; }
       const marcas = Object.fromEntries(lote.map(([c]) => [c, this.st.pend[c]]));
-      const r = await fetch(S.cfg.sincUrl, { method: 'POST', body: JSON.stringify({ chave: S.cfg.sincChave, registros: lote.map(x => x[1]) }) }).then(x => x.json());
-      if (!r.ok) throw new Error(r.erro || 'falha no envio');
+      await this.rpc('pdv_enviar', { p_registros: lote.map(x => x[1]) });
+      if (this.copiaPlanilha()) fetch(S.cfg.sincUrl, { method: 'POST', body: JSON.stringify({ chave: S.cfg.sincChave, registros: lote.map(x => x[1]) }) }).catch(() => { });
       Object.entries(marcas).forEach(([c, m]) => { if (this.st.pend[c] === m && !fila.some(([cc]) => cc === c)) delete this.st.pend[c]; });
     }
     this.salvar();
@@ -117,8 +133,7 @@ const Sinc = {
   async receber() {
     let mais = true, mudou = false;
     while (mais) {
-      const u = `${S.cfg.sincUrl}?chave=${encodeURIComponent(S.cfg.sincChave)}&desde=${this.st.seq}`;
-      const r = await fetch(u).then(x => x.json()); if (!r.ok) throw new Error(r.erro || 'falha ao receber');
+      const r = await this.rpc('pdv_receber', { p_desde: this.st.seq });
       for (const reg of r.registros) { if (reg.aparelho === S.cfg.aparelho) continue;
         try { if (await this.aplicar(reg)) mudou = true; } catch (e) { console.warn('registro ignorado', reg.tipo, reg.id, e.message); } }
       this.st.seq = r.seq; mais = r.mais;
@@ -156,7 +171,7 @@ const Sinc = {
   },
   async ciclo(forcar) {
     if (!this.ativo() || this.rodando || (!navigator.onLine && !forcar)) return;
-    this.rodando = true;
+    this.rodando = true; this.migrar();
     try { await this.enviar(); const mudou = await this.receber(); this.erro = ''; this.st.ultimo = now(); this.salvar();
       // não redesenha no meio de uma digitação ou com uma folha aberta
       if (mudou && !S.sheet && !['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement?.tagName)) render(); else atualizarSelo();
@@ -710,8 +725,9 @@ function vConfig() {
   <div class="card"><h2>Taxas estimadas da InfinitePay (%)</h2><p class="muted small">Usadas antes de importar o extrato. Débito, crédito à vista, 2x e 3x vêm do extrato de out/26; 4x a 6x são estimativa: confirme no app da InfinitePay.</p>
   <div class="grid2">${[['debito', 'Débito'], ['c1', 'Crédito 1x'], ['c2', 'Crédito 2x'], ['c3', 'Crédito 3x'], ['c4', 'Crédito 4x'], ['c5', 'Crédito 5x'], ['c6', 'Crédito 6x']].map(([k, n]) => `<label class="f">${n}<input class="i" name="tx_${k}" inputmode="decimal" value="${String(S.cfg.taxas[k]).replace('.', ',')}"></label>`).join('')}</div></div>
   <div class="card"><h2>Sincronização em tempo real</h2>
-  <p class="muted small">Com internet, cada venda, bonificação, lote, tabela e catálogo vai para a planilha da Indião, e as dos outros celulares chegam aqui a cada 15 s. Sem sinal, fica pendente e sobe quando voltar. Deixe em branco para usar só no aparelho.</p>
-  <label class="f">URL do servidor (Apps Script)<input class="i" name="sincUrl" value="${esc(S.cfg.sincUrl || '')}" placeholder="https://script.google.com/macros/s/…/exec" inputmode="url"></label>
+  <p class="muted small">Com internet, cada venda, bonificação e lote vai para o servidor da Indião (Supabase, o mesmo do CRM), e as dos outros celulares chegam aqui a cada 15 s. Sem sinal, fica pendente e sobe quando voltar. O acesso é pelo login do CRM; a chave abaixo vale para celular sem login.</p>
+  <label class="f">Copiar também para a planilha Google (reserva)<select class="i" name="planilhaCopia"><option value="1" ${S.cfg.planilhaCopia !== false ? 'selected' : ''}>Sim, enquanto testamos</option><option value="0" ${S.cfg.planilhaCopia === false ? 'selected' : ''}>Não, só o Supabase</option></select></label>
+  <label class="f">URL da planilha (Apps Script, para a cópia)<input class="i" name="sincUrl" value="${esc(S.cfg.sincUrl || '')}" placeholder="https://script.google.com/macros/s/…/exec" inputmode="url"></label>
   <label class="f">Chave<input class="i" name="sincChave" value="${esc(S.cfg.sincChave || '')}" autocomplete="off"></label>
   <p class="small ${Sinc.erro ? 'neg' : 'muted'}">${Sinc.ativo() ? (Sinc.erro ? 'Erro: ' + esc(Sinc.erro) : `Última sincronização: ${Sinc.st.ultimo ? fmtDT(Sinc.st.ultimo) : 'ainda não'} · ${Sinc.nPend()} pendentes`) : 'Desligada.'}</p>
   ${Sinc.ativo() ? '<button type="button" class="btn block" data-a="sincAgora">Sincronizar agora</button>' : ''}</div>
@@ -721,7 +737,7 @@ function vConfig() {
   <button class="btn block" data-a="enviarConfig">Enviar configuração</button></div>
   <div class="card"><h2>Armazenamento</h2><p class="muted small" id="persist">Verificando…</p>
   <button class="btn block" data-a="backupTudo">Baixar backup completo</button></div>
-  <p class="muted small">Versão 1.9.2 · ${Sinc.ativo() ? 'Sincronizando com a planilha da Indião quando houver internet.' : 'Os dados ficam só neste aparelho até você exportar.'}</p></main>`}`;
+  <p class="muted small">Versão 2.0 · ${Sinc.ativo() ? 'Sincronizando com o servidor da Indião (Supabase) quando houver internet.' : 'Os dados ficam só neste aparelho até você exportar.'}</p></main>`}`;
 }
 function vCatalogo() {
   const ps = [...S.produtos.values()]; const mods = agrupar(ps);
@@ -1479,8 +1495,8 @@ document.addEventListener('submit', async ev => {
   if (k === 'cfg') { const pn = (fd.get('pinNovo') || '').trim();
     if (pn) { if (!/^\d{4,8}$/.test(pn) || pn !== (fd.get('pinConf') || '').trim()) { toast('PIN: 4 a 8 números, iguais nos dois campos', null, true); return; } S.cfg.pinHash = await hashPin(pn); Perfil.ate = Date.now() + 15 * 60e3; }
     S.cfg.vendedor = fd.get('vendedor').trim(); S.cfg.caixa = fd.get('caixa').trim(); S.cfg.caixaCod = (fd.get('caixaCod') || '').trim().toUpperCase(); S.cfg.tema = fd.get('tema'); salvarTapCfg(fd); S.cfg.cfopBonif = fd.get('cfopBonif').trim(); S.cfg.cfopPerda = fd.get('cfopPerda').trim(); if (num(fd.get('das')) !== S.cfg.das) S.cfg.dasRef = `informado em ${fmtDT(now())} por ${S.cfg.vendedor || '—'}`; S.cfg.das = num(fd.get('das')); S.cfg.comissaoPct = num(fd.get('comissaoPct')); Object.keys(S.cfg.taxas).forEach(k => { if (fd.get('tx_' + k) !== null) S.cfg.taxas[k] = num(fd.get('tx_' + k)); });
-    const urlAntes = S.cfg.sincUrl; S.cfg.sincUrl = (fd.get('sincUrl') || '').trim(); S.cfg.sincChave = (fd.get('sincChave') || '').trim(); await saveCfg();
-    if (Sinc.ativo() && S.cfg.sincUrl !== urlAntes) { // servidor novo: sobe tudo o que existe neste aparelho
+    const urlAntes = S.cfg.sincUrl; S.cfg.sincUrl = (fd.get('sincUrl') || '').trim(); S.cfg.sincChave = (fd.get('sincChave') || '').trim(); S.cfg.planilhaCopia = fd.get('planilhaCopia') !== '0'; await saveCfg();
+    if (false && Sinc.ativo() && S.cfg.sincUrl !== urlAntes) { // v2.0: a URL agora é só da cópia na planilha; a troca de servidor é feita por Sinc.migrar()
       S.lotes.forEach(l => Sinc.st.pend['lote:' + l.id] = ++Sinc.cont); S.vendas.forEach(v => Sinc.st.pend['venda:' + v.id] = ++Sinc.cont); S.movs.forEach(m => Sinc.st.pend['mov:' + m.id] = ++Sinc.cont);
       if (Object.keys(S.tabela).length) Sinc.st.pend['tabela:atual'] = ++Sinc.cont; if ((S.equipe || []).length) Sinc.st.pend['equipe:atual'] = ++Sinc.cont; if (S.produtos.size) { Sinc.st.pend['catalogo:atual'] = ++Sinc.cont; Sinc.st.catVer ||= now(); }
       Sinc.st.seq = 0; Sinc.salvar(); }
