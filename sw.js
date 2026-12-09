@@ -1,6 +1,6 @@
 // Service worker: guarda o app para abrir sem internet e as fotos dos produtos.
 const APP = 'pdv-app-v35';
-const FOTOS = 'cd777e3e02'; // versão das miniaturas (atualizada por fotos/gerar_miniaturas.py)
+const FOTOS = '6c763daa8b'; // versão das miniaturas (atualizada por fotos/gerar_miniaturas.py)
 const ARQ = ['./', 'index.html', 'app.js', 'manifest.webmanifest', 'icon.svg',
   'marca/logo-negativo.svg', 'marca/logo-positivo.svg', 'marca/JockeyOne-Regular.ttf', 'marca/FamiljenGrotesk-VariableFont_wght.ttf',
   'https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js',
