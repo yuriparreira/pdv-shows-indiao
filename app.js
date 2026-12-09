@@ -74,7 +74,7 @@ const Sinc = {
   // v2.0 (09/12/2026, etapa 3): o servidor é o Supabase (mesmo protocolo da planilha). Acesso pelo login do CRM ou pela chave.
   // Enquanto "Copiar para a planilha" estiver ligado, cada envio também vai para a planilha Google (reserva dos primeiros shows).
   ativo() { return !!(S.cfg.conta || S.cfg.sincChave); },
-  copiaPlanilha() { return !!(S.cfg.sincUrl && S.cfg.sincChave && S.cfg.planilhaCopia !== false); },
+  copiaPlanilha() { return false; }, // v2.1 (Yuri, 09/12): cópia na planilha Google desligada; o servidor é só o Supabase
   // troca de servidor (planilha → Supabase): recomeça a leitura do zero e sobe uma vez tudo o que existe neste aparelho
   migrar() {
     if (this.st.servidor === 'supabase') return;
@@ -726,8 +726,8 @@ function vConfig() {
   <div class="grid2">${[['debito', 'Débito'], ['c1', 'Crédito 1x'], ['c2', 'Crédito 2x'], ['c3', 'Crédito 3x'], ['c4', 'Crédito 4x'], ['c5', 'Crédito 5x'], ['c6', 'Crédito 6x']].map(([k, n]) => `<label class="f">${n}<input class="i" name="tx_${k}" inputmode="decimal" value="${String(S.cfg.taxas[k]).replace('.', ',')}"></label>`).join('')}</div></div>
   <div class="card"><h2>Sincronização em tempo real</h2>
   <p class="muted small">Com internet, cada venda, bonificação e lote vai para o servidor da Indião (Supabase, o mesmo do CRM), e as dos outros celulares chegam aqui a cada 15 s. Sem sinal, fica pendente e sobe quando voltar. O acesso é pelo login do CRM; a chave abaixo vale para celular sem login.</p>
-  <label class="f">Copiar também para a planilha Google (reserva)<select class="i" name="planilhaCopia"><option value="1" ${S.cfg.planilhaCopia !== false ? 'selected' : ''}>Sim, enquanto testamos</option><option value="0" ${S.cfg.planilhaCopia === false ? 'selected' : ''}>Não, só o Supabase</option></select></label>
-  <label class="f">URL da planilha (Apps Script, para a cópia)<input class="i" name="sincUrl" value="${esc(S.cfg.sincUrl || '')}" placeholder="https://script.google.com/macros/s/…/exec" inputmode="url"></label>
+  <p class="muted small">A cópia na planilha Google foi desligada em 09/12/2026: as vendas vão só para o servidor da Indião.</p>
+  <input type="hidden" name="sincUrl" value="${esc(S.cfg.sincUrl || '')}">
   <label class="f">Chave<input class="i" name="sincChave" value="${esc(S.cfg.sincChave || '')}" autocomplete="off"></label>
   <p class="small ${Sinc.erro ? 'neg' : 'muted'}">${Sinc.ativo() ? (Sinc.erro ? 'Erro: ' + esc(Sinc.erro) : `Última sincronização: ${Sinc.st.ultimo ? fmtDT(Sinc.st.ultimo) : 'ainda não'} · ${Sinc.nPend()} pendentes`) : 'Desligada.'}</p>
   ${Sinc.ativo() ? '<button type="button" class="btn block" data-a="sincAgora">Sincronizar agora</button>' : ''}</div>
@@ -737,7 +737,7 @@ function vConfig() {
   <button class="btn block" data-a="enviarConfig">Enviar configuração</button></div>
   <div class="card"><h2>Armazenamento</h2><p class="muted small" id="persist">Verificando…</p>
   <button class="btn block" data-a="backupTudo">Baixar backup completo</button></div>
-  <p class="muted small">Versão 2.0 · ${Sinc.ativo() ? 'Sincronizando com o servidor da Indião (Supabase) quando houver internet.' : 'Os dados ficam só neste aparelho até você exportar.'}</p></main>`}`;
+  <p class="muted small">Versão 2.1 · ${Sinc.ativo() ? 'Sincronizando com o servidor da Indião (Supabase) quando houver internet.' : 'Os dados ficam só neste aparelho até você exportar.'}</p></main>`}`;
 }
 function vCatalogo() {
   const ps = [...S.produtos.values()]; const mods = agrupar(ps);
@@ -1495,7 +1495,7 @@ document.addEventListener('submit', async ev => {
   if (k === 'cfg') { const pn = (fd.get('pinNovo') || '').trim();
     if (pn) { if (!/^\d{4,8}$/.test(pn) || pn !== (fd.get('pinConf') || '').trim()) { toast('PIN: 4 a 8 números, iguais nos dois campos', null, true); return; } S.cfg.pinHash = await hashPin(pn); Perfil.ate = Date.now() + 15 * 60e3; }
     S.cfg.vendedor = fd.get('vendedor').trim(); S.cfg.caixa = fd.get('caixa').trim(); S.cfg.caixaCod = (fd.get('caixaCod') || '').trim().toUpperCase(); S.cfg.tema = fd.get('tema'); salvarTapCfg(fd); S.cfg.cfopBonif = fd.get('cfopBonif').trim(); S.cfg.cfopPerda = fd.get('cfopPerda').trim(); if (num(fd.get('das')) !== S.cfg.das) S.cfg.dasRef = `informado em ${fmtDT(now())} por ${S.cfg.vendedor || '—'}`; S.cfg.das = num(fd.get('das')); S.cfg.comissaoPct = num(fd.get('comissaoPct')); Object.keys(S.cfg.taxas).forEach(k => { if (fd.get('tx_' + k) !== null) S.cfg.taxas[k] = num(fd.get('tx_' + k)); });
-    const urlAntes = S.cfg.sincUrl; S.cfg.sincUrl = (fd.get('sincUrl') || '').trim(); S.cfg.sincChave = (fd.get('sincChave') || '').trim(); S.cfg.planilhaCopia = fd.get('planilhaCopia') !== '0'; await saveCfg();
+    const urlAntes = S.cfg.sincUrl; S.cfg.sincUrl = (fd.get('sincUrl') || '').trim(); S.cfg.sincChave = (fd.get('sincChave') || '').trim(); S.cfg.planilhaCopia = false; await saveCfg();
     if (false && Sinc.ativo() && S.cfg.sincUrl !== urlAntes) { // v2.0: a URL agora é só da cópia na planilha; a troca de servidor é feita por Sinc.migrar()
       S.lotes.forEach(l => Sinc.st.pend['lote:' + l.id] = ++Sinc.cont); S.vendas.forEach(v => Sinc.st.pend['venda:' + v.id] = ++Sinc.cont); S.movs.forEach(m => Sinc.st.pend['mov:' + m.id] = ++Sinc.cont);
       if (Object.keys(S.tabela).length) Sinc.st.pend['tabela:atual'] = ++Sinc.cont; if ((S.equipe || []).length) Sinc.st.pend['equipe:atual'] = ++Sinc.cont; if (S.produtos.size) { Sinc.st.pend['catalogo:atual'] = ++Sinc.cont; Sinc.st.catVer ||= now(); }
