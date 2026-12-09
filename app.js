@@ -187,7 +187,9 @@ const saveCfg = () => DB.put('meta', { k: 'cfg', v: S.cfg });
 // O PIN fica só como hash no aparelho e vai no pacote de configuração. Sem PIN definido, o app fica em modo gestor.
 // Controle operacional (não substitui senha de servidor: quem tiver o celular e souber mexer no navegador consegue contornar).
 const Perfil = { ate: 0 };
-const gestor = () => !S.cfg.pinHash || Date.now() < Perfil.ate;
+// v1.9: o gestor logado (Yuri) é gestor sem PIN enquanto for ele quem está vendendo no aparelho
+const gestorLogado = () => { const c = S.cfg.conta; if (!c?.gestor) return false; const x = S.cfg.sessao; if (!x) return true; const p = (S.equipe || []).find(q => q.id === x.id); return !!p && p.crm === c.nome; };
+const gestor = () => !S.cfg.pinHash || Date.now() < Perfil.ate || gestorLogado();
 async function hashPin(pin) { const b = await crypto.subtle.digest('SHA-256', new TextEncoder().encode('indiao-pdv:' + pin)); return [...new Uint8Array(b)].map(x => x.toString(16).padStart(2, '0')).join(''); }
 async function entrarGestor() {
   const pin = await perguntar({ titulo: 'Entrar como gestor', texto: 'Funções de gestor: lotes, carga, catálogo, financeiro, margem, relatórios e configurações.', tipo: 'pin', ph: 'PIN do gestor', obrig: true, ok: 'Entrar' });
@@ -200,7 +202,11 @@ async function entrarGestor() {
 const equipeAtiva = () => (S.equipe || []).filter(p => p.ativo !== false);
 const temEquipe = () => equipeAtiva().length > 0;
 const SESSAO_H = 12; // a sessão do vendedor vence em 12 h (show seguinte pede o PIN de novo)
-const sessao = () => { const x = S.cfg.sessao; return x && Date.now() - new Date(x.em) < SESSAO_H * 3600e3 && equipeAtiva().some(p => p.id === x.id) ? x : null; };
+const sessao = () => {
+  const x = S.cfg.sessao; if (x && Date.now() - new Date(x.em) < SESSAO_H * 3600e3 && equipeAtiva().some(p => p.id === x.id)) return x;
+  // v1.9: sem troca por PIN, quem vende é quem entrou com o login do CRM neste aparelho
+  const c = S.cfg.conta; const p = c ? equipeAtiva().find(q => q.crm === c.nome) : null; return p ? { id: p.id, nome: p.nome, em: c.em } : null;
+};
 const nomeVendedor = () => sessao()?.nome || S.cfg.vendedor;
 const minha = x => gestor() || !temEquipe() || (x.vendedorId ? x.vendedorId === sessao()?.id : (x.vendedor || x.quem) === sessao()?.nome);
 const codCaixa = () => (S.cfg.caixaCod || 'C' + (S.cfg.aparelho || 'X').slice(-3)).toUpperCase();
@@ -220,7 +226,7 @@ async function entrarVendedor(id) {
 }
 const ABAS_VENDEDOR = ['vender', 'vendas', 'movs', 'contagem'];
 const SO_GESTOR = new Set(['importarCaixa', 'destravar', 'fecharLote', 'corrigirData', 'precoItem', 'reabrirFin', 'concluirFin', 'enviarConfig', 'backupTudo', 'sincAgora',
-  'novaDesp', 'rmDesp', 'novoAjuste', 'rmAjuste', 'addOutro', 'rmOutro', 'csvTiny', 'tinyCsv', 'pdf', 'cancelarVenda', 'cancelarMov', 'contarCarga', 'reimportarCarga', 'excluirLote', 'restaurarLote', 'precoModelo', 'baixarFotos', 'ajusteDeTx', 'addVend', 'pinVend', 'ativoVend', 'contaEntrar', 'contaSair', 'addVendCrm', 'retro', 'vendaAchada']);
+  'novaDesp', 'rmDesp', 'novoAjuste', 'rmAjuste', 'addOutro', 'rmOutro', 'csvTiny', 'tinyCsv', 'pdf', 'cancelarVenda', 'cancelarMov', 'contarCarga', 'reimportarCarga', 'excluirLote', 'restaurarLote', 'precoModelo', 'baixarFotos', 'ajusteDeTx', 'addVend', 'pinVend', 'ativoVend', 'contaEntrar', 'contaSair', 'addVendCrm', 'pessoaNova', 'retro', 'vendaAchada']);
 const precisaGestor = el => { const a = el.dataset.a; return SO_GESTOR.has(a) || (a === 'ir' && el.dataset.v === 'catalogo') || (a === 'tab' && !ABAS_VENDEDOR.includes(el.dataset.t)); };
 const saveLote = l => { l.atualizado = now(); return DB.put('lotes', l); };
 
@@ -475,8 +481,40 @@ const Conta = {
     }
     if (mud) await salvarEquipe();
   },
-  async sair() { try { await this.cli()?.auth.signOut(); } catch (e) { } delete S.cfg.conta; saveCfg(); },
+  async sair() { try { await this.cli()?.auth.signOut(); } catch (e) { } delete S.cfg.conta; S.cfg.sessao = null; saveCfg(); },
+  // v1.9: login na entrada. O celular só vê nomes; o código é mandado e conferido pela função pdv-login.
+  async login(acao, corpo, auth) {
+    const h = { 'Content-Type': 'application/json' }; if (auth) { h.Authorization = 'Bearer ' + auth; h.apikey = SB_KEY; }
+    const r = await fetch(PDV_LOGIN, { method: 'POST', headers: h, body: JSON.stringify({ acao, ...corpo }) });
+    const d = await r.json().catch(() => ({})); if (!r.ok || d.ok === false || d.erro) throw new Error(d.erro || ('erro ' + r.status)); return d;
+  },
+  async pessoas() { try { const d = await this.login('pessoas', {}); S.cfg.pessoas = (d.pessoas || []).map(x => x.nome); saveCfg(); } catch (e) { } return S.cfg.pessoas || []; },
+  async entrarComCodigo(nome, codigo) {
+    const d = await this.login('entrar', { nome, codigo }); const c = this.cli(); if (!c) throw new Error('Abra o app com internet');
+    const { error } = await c.auth.setSession({ access_token: d.access_token, refresh_token: d.refresh_token }); if (error) throw new Error(error.message);
+    await this.carregar();
+    // a pessoa que entrou passa a ser a da equipe deste aparelho (sem PIN; o PIN fica para trocar de vendedor sem internet)
+    if (!(S.equipe || []).some(q => q.crm === S.cfg.conta.nome)) {
+      const m = (S.cfg.crmEquipe || []).find(x => x.nome === S.cfg.conta.nome) || {};
+      (S.equipe ||= []).push({ id: uid(), nome: S.cfg.conta.nome, ativo: true, crm: S.cfg.conta.nome, nomeTiny: m.nome_tiny || '' }); await salvarEquipe();
+    }
+    S.cfg.sessao = null; S.cfg.semLogin = null; if (!S.cfg.vendedor) S.cfg.vendedor = S.cfg.conta.nome; saveCfg();
+  },
 };
+const PDV_LOGIN = SB_URL + '/functions/v1/pdv-login';
+const precisaEntrada = () => !S.cfg.conta && !S.cfg.semLogin;
+function vEntrada() {
+  const L = S.login || {}; const pessoas = S.cfg.pessoas || [];
+  return topo(null, 'PDV Shows', false) + `<main>
+  ${avisoArmazenamento()}
+  ${L.nome ? `<div class="card"><h2>Código de ${esc(L.nome)}</h2><p class="muted small">Mandamos um código para ${esc(L.email || 'o e-mail cadastrado')}. Digite o código abaixo.</p>
+    <input class="i" id="entCod" inputmode="numeric" autocomplete="one-time-code" placeholder="código do e-mail" style="width:100%;margin:10px 0;font-size:22px;letter-spacing:4px;text-align:center">
+    <button class="btn primary block" data-a="entCodigo">Entrar</button>
+    <div class="grid2" style="margin-top:8px"><button class="btn" data-a="entReenviar">Mandar outro código</button><button class="btn" data-a="entVoltar">Voltar</button></div></div>`
+  : `<div class="card"><h2>Quem está usando este celular?</h2><p class="muted small">Toque no seu nome. O código chega no seu e-mail. Você entra uma vez e depois o app funciona sem internet.</p>
+    ${pessoas.length ? pessoas.map(n => `<button class="btn block" style="margin-top:8px;min-height:56px;font-size:18px" data-a="entPessoa" data-n="${esc(n)}">${esc(n)}</button>`).join('') : `<p class="muted small">${navigator.onLine ? 'Carregando a equipe…' : 'Sem internet: conecte o celular para entrar pela primeira vez.'}</p>`}</div>
+    ${S.cfg.pinHash ? `<button class="btn block" data-a="entSemLogin" style="margin-top:12px">Sem internet? Continuar com o PIN do gestor</button>` : ''}`}</main>`;
+}
 // v1.7 (09/12/2026): catálogo e tabela "Shows e Eventos" direto do Tiny pela API (função pdv-catalogo no Supabase, a mesma base do CRM).
 // A chave é a mesma da sincronização (⚙). Cada celular busca a própria cópia: não sobe à planilha. A planilha do Tiny continua como reserva.
 const TINY_CAT = 'https://lnihrsdpogrtoqodbmtu.supabase.co/functions/v1/pdv-catalogo';
@@ -544,6 +582,7 @@ function render() {
   if (!gestor() && v === 'catalogo') S.view = 'home';
   if (S.view === 'lote' && !gestor() && (lote()?.status === 'fechado' || lote()?.excluido)) { S.view = 'home'; S.loteId = null; }
   if (S.view === 'lote' && !gestor() && !ABAS_VENDEDOR.includes(S.tab)) S.tab = 'vender';
+  if (precisaEntrada()) { app.innerHTML = vEntrada(); renderSheet(); return; }
   if (!gestor() && temEquipe() && !sessao() && S.view !== 'config') { app.innerHTML = vLogin(); renderSheet(); return; }
   if (S.view === 'home') app.innerHTML = vHome();
   else if (S.view === 'novo') app.innerHTML = vNovo();
@@ -651,8 +690,9 @@ function vConfig() {
   <div class="grid2"><label class="f">Novo PIN (4 a 8 números)<input class="i" name="pinNovo" type="password" inputmode="numeric" autocomplete="off"></label><label class="f">Repetir PIN<input class="i" name="pinConf" type="password" inputmode="numeric" autocomplete="off"></label></div></div>
   <div class="card"><h2>Login do CRM neste aparelho</h2>
   ${S.cfg.conta ? `<p class="muted small">Entrou como <b>${esc(S.cfg.conta.nome)}</b>${S.cfg.conta.gestor ? ' (gestor)' : ''} em ${fmtDT(S.cfg.conta.em)}. O catálogo do Tiny e a equipe dos shows vêm por este login. Funciona sem internet; com internet, renova sozinho.</p>
-  <button type="button" class="btn block" data-a="contaSair">Sair deste login</button>` : `<p class="muted small">Entre uma vez com o e-mail do CRM (Yuri, Lucas ou Ian). O código chega por e-mail. Depois o app funciona sem internet. Sem login, o catálogo usa a chave da sincronização.</p>
-  <button type="button" class="btn primary block" data-a="contaEntrar">Entrar com o login do CRM</button>`}</div>
+  <button type="button" class="btn block" data-a="contaTrocar">Trocar de pessoa (volta à tela de entrada)</button>
+  ${S.cfg.conta.gestor ? '<button type="button" class="btn block" style="margin-top:8px" data-a="pessoaNova">+ Cadastrar pessoa nova (aparece na tela de entrada)</button>' : ''}` : `<p class="muted small">Este celular está sem login (entrou com o PIN do gestor, sem internet).</p>
+  <button type="button" class="btn primary block" data-a="contaTrocar">Ir para a tela de entrada</button>`}</div>
   <div class="card"><h2>Equipe de vendas</h2><p class="muted small">Cada vendedor entra no celular com o próprio PIN, vende no próprio nome e vê só as próprias vendas e bonificações. A lista vai para todos os celulares pela sincronização e no "Enviar configuração". Sem ninguém cadastrado, o app funciona como antes (nome do celular).</p>
   ${(S.equipe || []).map(p => `<div class="line"><div class="grow"><b>${esc(p.nome)}</b><div class="muted small">${p.ativo === false ? 'desativado' : 'ativo'} · PIN ${p.pinEm ? 'definido em ' + fmtDT(p.pinEm) : 'definido'}${p.crm ? ' · CRM: ' + esc(p.crm) + (p.nomeTiny ? ' (Tiny: ' + esc(p.nomeTiny) + ')' : '') : ''}</div></div>
     <button type="button" class="btn" style="min-height:40px" data-a="pinVend" data-id="${p.id}">Trocar PIN</button><button type="button" class="btn" style="min-height:40px" data-a="ativoVend" data-id="${p.id}">${p.ativo === false ? 'Reativar' : 'Desativar'}</button></div>`).join('') || '<p class="muted small">Ninguém cadastrado.</p>'}
@@ -679,7 +719,7 @@ function vConfig() {
   <button class="btn block" data-a="enviarConfig">Enviar configuração</button></div>
   <div class="card"><h2>Armazenamento</h2><p class="muted small" id="persist">Verificando…</p>
   <button class="btn block" data-a="backupTudo">Baixar backup completo</button></div>
-  <p class="muted small">Versão 1.8 · ${Sinc.ativo() ? 'Sincronizando com a planilha da Indião quando houver internet.' : 'Os dados ficam só neste aparelho até você exportar.'}</p></main>`}`;
+  <p class="muted small">Versão 1.9 · ${Sinc.ativo() ? 'Sincronizando com a planilha da Indião quando houver internet.' : 'Os dados ficam só neste aparelho até você exportar.'}</p></main>`}`;
 }
 function vCatalogo() {
   const ps = [...S.produtos.values()]; const mods = agrupar(ps);
@@ -1204,6 +1244,25 @@ function toast(msg, undo, err) {
 
 // ---------- ações ----------
 const A = {
+  entPessoa: async e => {
+    const nome = e.dataset.n; toast('Mandando o código…');
+    try { const d = await Conta.login('codigo', { nome }); S.login = { nome, email: d.email }; render(); setTimeout(() => $('#entCod')?.focus(), 60); } catch (x) { toast('Não consegui mandar o código: ' + x.message, null, true); } },
+  entReenviar: async () => { const nome = S.login?.nome; if (!nome) return; try { const d = await Conta.login('codigo', { nome }); S.login = { nome, email: d.email }; toast('Código novo enviado'); } catch (x) { toast(x.message, null, true); } },
+  entVoltar: () => { S.login = null; render(); },
+  entCodigo: async () => {
+    const cod = String($('#entCod')?.value || '').replace(/\D/g, ''); if (cod.length < 6) { toast('Digite o código do e-mail', null, true); return; }
+    toast('Entrando…');
+    try { await Conta.entrarComCodigo(S.login.nome, cod); S.login = null; S.view = 'home'; render(); toast(`Olá, ${S.cfg.conta.nome}!`); catalogoTiny(false).then(() => render()).catch(() => { }); }
+    catch (x) { toast('Não entrou: ' + x.message, null, true); } },
+  entSemLogin: async () => { if (await entrarGestor()) { S.cfg.semLogin = now(); saveCfg(); render(); } },
+  contaTrocar: async () => { const ok = await perguntar({ titulo: 'Trocar de pessoa?', texto: 'Este celular volta para a tela de entrada. Vendas e lotes guardados continuam aqui.', semInput: true, ok: 'Trocar', perigo: true }); S.sheet = null;
+    if (ok) { await Conta.sair(); S.view = 'home'; Conta.pessoas().then(() => render()); } render(); },
+  pessoaNova: async () => {
+    const nome = String(await perguntar({ titulo: 'Cadastrar pessoa nova', texto: 'Ela vai aparecer na tela de entrada do PDV.', ph: 'nome (como vai aparecer)', obrig: true, ok: 'Próximo' }) || '').trim(); S.sheet = null; if (!nome) return render();
+    const email = String(await perguntar({ titulo: `E-mail de ${nome}`, texto: 'É para onde vai o código de entrada.', ph: 'e-mail', obrig: true, ok: 'Próximo' }) || '').trim(); S.sheet = null; if (!email) return render();
+    const nomeTiny = String(await perguntar({ titulo: 'Nome no Tiny (opcional)', texto: 'Como a pessoa está no cadastro de vendedores do Tiny (para a comissão).', ph: 'nome no Tiny', ok: 'Cadastrar' }) || '').trim(); S.sheet = null;
+    try { const d = await Conta.login('cadastrar', { nome, email, nome_tiny: nomeTiny }, await Conta.token()); toast(d.ja_existia ? `${d.nome} já estava no CRM: liberado no PDV` : `${nome} cadastrado`); await Conta.equipe(); await Conta.pessoas(); }
+    catch (x) { toast('Não cadastrou: ' + x.message, null, true); } render(); },
   contaEntrar: async () => {
     const email = String(await perguntar({ titulo: 'Login do CRM', texto: 'Use o e-mail do CRM (Yuri, Lucas ou Ian). O código chega por e-mail.', ph: 'e-mail', obrig: true, ok: 'Enviar código' }) || '').trim().toLowerCase(); S.sheet = null;
     if (!email) return render();
@@ -1850,6 +1909,7 @@ addEventListener('online', () => { render(); Sinc.ciclo(); }); addEventListener(
   setInterval(() => { if (document.visibilityState === 'visible') Sinc.ciclo(); }, 15000); Sinc.ciclo();
   const tinyVelho = () => !S.cfg.tinyEm || Date.now() - new Date(S.cfg.tinyEm).getTime() > 6 * 3600e3;
   if (S.cfg.conta) setTimeout(() => { if (navigator.onLine) Conta.equipe().catch(() => { }); }, 5000);
+  if (precisaEntrada() && navigator.onLine) Conta.pessoas().then(() => render());
   const tinyAuto = () => { if ((S.cfg.sincChave || S.cfg.conta) && navigator.onLine && tinyVelho()) catalogoTiny(false).then(() => { if (['catalogo', 'home'].includes(S.view)) render(); }).catch(() => { }); };
   setTimeout(tinyAuto, 4000); setInterval(tinyAuto, 30 * 60000);
   if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => { });
