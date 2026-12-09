@@ -203,7 +203,7 @@ const saveCfg = () => DB.put('meta', { k: 'cfg', v: S.cfg });
 // Controle operacional (não substitui senha de servidor: quem tiver o celular e souber mexer no navegador consegue contornar).
 const Perfil = { ate: 0 };
 // v1.9: o gestor logado (Yuri) é gestor sem PIN enquanto for ele quem está vendendo no aparelho
-const gestorLogado = () => { const c = S.cfg.conta; if (!c?.gestor) return false; const x = S.cfg.sessao; if (!x) return true; const p = (S.equipe || []).find(q => q.id === x.id); return !!p && p.crm === c.nome; };
+const gestorLogado = () => { const c = S.cfg.conta; if (!c?.gestor) return false; const x = S.cfg.sessao; if (!x || x.porGestor) return true; const p = (S.equipe || []).find(q => q.id === x.id); return !!p && p.crm === c.nome; };
 const gestor = () => !S.cfg.pinHash || Date.now() < Perfil.ate || gestorLogado();
 async function hashPin(pin) { const b = await crypto.subtle.digest('SHA-256', new TextEncoder().encode('indiao-pdv:' + pin)); return [...new Uint8Array(b)].map(x => x.toString(16).padStart(2, '0')).join(''); }
 async function entrarGestor() {
@@ -218,7 +218,7 @@ const equipeAtiva = () => (S.equipe || []).filter(p => p.ativo !== false);
 const temEquipe = () => equipeAtiva().length > 0;
 const SESSAO_H = 12; // a sessão do vendedor vence em 12 h (show seguinte pede o PIN de novo)
 const sessao = () => {
-  const x = S.cfg.sessao; if (x && Date.now() - new Date(x.em) < SESSAO_H * 3600e3 && equipeAtiva().some(p => p.id === x.id)) return x;
+  const x = S.cfg.sessao; if (x && x.porGestor && Date.now() - new Date(x.em) < SESSAO_H * 3600e3 && equipeAtiva().some(p => p.id === x.id)) return x;
   // v1.9: sem troca por PIN, quem vende é quem entrou com o login do CRM neste aparelho
   const c = S.cfg.conta; const p = c ? equipeAtiva().find(q => q.crm === c.nome) : null; return p ? { id: p.id, nome: p.nome, em: c.em } : null;
 };
@@ -234,13 +234,13 @@ async function entrarVendedor(id) {
   let p = id ? equipeAtiva().find(x => x.id === id) : null;
   if (!p) { // sem nome escolhido: mostra a tela com os vendedores
     S.cfg.sessao = null; S.sheet = null; if (gestor()) { S.sheet = { k: 'quem' }; renderSheet(); } else render(); return false; }
-  const pin = await perguntar({ titulo: `PIN de ${p.nome}`, tipo: 'pin', ph: 'seu PIN', obrig: true, ok: 'Entrar' }); S.sheet = null;
-  if (!pin) { render(); return false; }
-  if (await pinVendedor(p.id, pin) !== p.pinHash) { render(); toast('PIN incorreto', null, true); return false; }
-  S.cfg.sessao = { id: p.id, nome: p.nome, em: now() }; await saveCfg(); S.cart = []; S.cartDesc = 0; S.pagamentos = []; render(); toast(`Vendendo como ${p.nome}`); return true;
+  // v2.3 (Yuri, 09/12): sem PIN de vendedor; cada um vende no próprio celular, logado. Só o gestor vende no nome de outra pessoa.
+  S.sheet = null;
+  if (!gestor()) { render(); toast('Só o gestor vende no nome de outra pessoa. Para trocar, saia e entre com o seu e-mail.', null, true); return false; }
+  S.cfg.sessao = { id: p.id, nome: p.nome, em: now(), porGestor: S.cfg.conta?.nome || 'gestor' }; await saveCfg(); S.cart = []; S.cartDesc = 0; S.pagamentos = []; render(); toast(`Vendendo como ${p.nome} (lançado pelo gestor)`); return true;
 }
 const ABAS_VENDEDOR = ['vender', 'vendas', 'movs', 'contagem'];
-const SO_GESTOR = new Set(['importarCaixa', 'destravar', 'fecharLote', 'corrigirData', 'precoItem', 'reabrirFin', 'concluirFin', 'enviarConfig', 'backupTudo',
+const SO_GESTOR = new Set(['trocarVendedor', 'entrarComo', 'importarCaixa', 'destravar', 'fecharLote', 'corrigirData', 'precoItem', 'reabrirFin', 'concluirFin', 'enviarConfig', 'backupTudo',
   'novaDesp', 'rmDesp', 'novoAjuste', 'rmAjuste', 'addOutro', 'rmOutro', 'csvTiny', 'tinyCsv', 'pdf', 'cancelarVenda', 'cancelarMov', 'contarCarga', 'reimportarCarga', 'excluirLote', 'restaurarLote', 'precoModelo', 'baixarFotos', 'ajusteDeTx', 'addVend', 'pinVend', 'ativoVend', 'contaEntrar', 'contaSair', 'addVendCrm', 'pessoaNova', 'retro', 'vendaAchada']);
 const precisaGestor = el => { const a = el.dataset.a; return SO_GESTOR.has(a) || (a === 'ir' && el.dataset.v === 'catalogo') || (a === 'tab' && !ABAS_VENDEDOR.includes(el.dataset.t)); };
 const saveLote = l => { l.atualizado = now(); return DB.put('lotes', l); };
@@ -494,6 +494,11 @@ const Conta = {
       const p = (S.equipe || []).find(x => x.crm === m.nome) || (S.equipe || []).find(x => !x.crm && (nn(x.nome) === nn(m.nome) || (tiny && nn(x.nome).length >= 5 && (tiny + ' ').startsWith(nn(x.nome) + ' '))));
       if (p && (p.crm !== m.nome || (p.nomeTiny || '') !== (m.nome_tiny || ''))) { p.crm = m.nome; p.nomeTiny = m.nome_tiny || ''; mud = true; }
     }
+    // v2.3: quem vende em show no CRM entra sozinho na equipe; quem saiu do CRM fica desativado
+    if (S.cfg.crmEquipe.length) {
+      for (const m of S.cfg.crmEquipe) if (!(S.equipe || []).some(x => x.crm === m.nome)) { (S.equipe ||= []).push({ id: 'crm:' + norm(m.nome).trim().replace(/\s+/g, '-'), nome: m.nome, ativo: true, crm: m.nome, nomeTiny: m.nome_tiny || '' }); mud = true; }
+      for (const x of S.equipe || []) { const noCrm = x.crm && S.cfg.crmEquipe.some(m => m.nome === x.crm); if (x.crm && x.ativo !== (noCrm ? true : false)) { x.ativo = noCrm; mud = true; } }
+    }
     if (mud) await salvarEquipe();
   },
   async sair() { try { await this.cli()?.auth.signOut(); } catch (e) { } delete S.cfg.conta; S.cfg.sessao = null; saveCfg(); },
@@ -622,8 +627,8 @@ const avisoArmazenamento = () => instalado() || S.cfg.semAvisoInstalar ? '' : `<
 function vLogin() {
   return topo(null, 'PDV Shows', false, `<button class="iconbtn" data-a="ir" data-v="config" aria-label="Configurações">⚙</button>`) + `<main>
   ${avisoArmazenamento()}
-  <div class="card"><h2>Quem está vendendo?</h2><p class="muted small">Toque no seu nome e digite o seu PIN. A venda fica no seu nome e você vê só as suas vendas.</p>
-  ${botoesVendedores()}</div>
+  <div class="card"><h2>Entre com o seu e-mail</h2><p class="muted small">Cada pessoa vende no próprio celular, logada com o próprio e-mail. A venda fica no seu nome e você vê só as suas vendas.</p>
+  <button class="btn primary block" data-a="contaTrocar">Ir para a tela de entrada</button></div>
   <button class="btn block" data-a="entrarGestor">Entrar como gestor</button></main>`;
 }
 function shRetro() {
@@ -642,8 +647,8 @@ function shRetro() {
   <button class="btn primary block">Começar a lançar</button></form>`;
 }
 function shQuem() {
-  return `<div class="row"><h3 class="grow">Quem está vendendo?</h3><button class="iconbtn" data-a="fechar">✕</button></div>
-  <p class="muted small">Toque no nome e digite o PIN.</p>${botoesVendedores()}`;
+  return `<div class="row"><h3 class="grow">Vender no nome de quem?</h3><button class="iconbtn" data-a="fechar">✕</button></div>
+  <p class="muted small">Só o gestor vende no nome de outra pessoa. As vendas ficam no nome escolhido até você tocar em "Voltar a vender no meu nome".</p>${botoesVendedores()}`;
 }
 function vHome() {
   // vendedor não vê lote fechado (resultado e conferência são do gestor)
@@ -705,7 +710,7 @@ function vConfig() {
   <div class="line"><span class="grow muted small">Usando agora</span><b>${esc(quem)}${g ? ' · gestor' : ''}</b></div>
   <div class="line"><span class="grow muted small">Caixa</span><b>${esc(S.cfg.caixa || 'sem nome')} · ${esc(codCaixa())}</b></div>
   <div class="line"><span class="grow muted small">Sincronização</span><span class="small">${sinc}</span></div>
-  <div class="line" style="border-bottom:0"><span class="grow muted small">Versão</span><span class="small">2.2</span></div>
+  <div class="line" style="border-bottom:0"><span class="grow muted small">Versão</span><span class="small">2.3</span></div>
   ${Sinc.ativo() ? '<button type="button" class="btn block" style="margin-top:8px" data-a="sincAgora">Sincronizar agora</button>' : ''}</div>`;
   const pessoa = `<div class="card"><h2>Quem está usando</h2>
   <p class="muted small">${c ? `Entrou como <b>${esc(c.nome)}</b> em ${fmtDT(c.em)}. Funciona sem internet; com internet, o login renova sozinho.` : 'Este celular está sem login (entrou com o PIN do gestor, sem internet). Entre com o e-mail quando tiver sinal.'}</p>
@@ -714,9 +719,7 @@ function vConfig() {
   const ocultos = `<input type="hidden" name="vendedor" value="${esc(S.cfg.vendedor || c?.nome || '')}"><input type="hidden" name="caixa" value="${esc(S.cfg.caixa || '')}"><input type="hidden" name="caixaCod" value="${esc(S.cfg.caixaCod || '')}">`;
   if (!g) return topo('Configurações', '', true) + `<main>${resumo}<form data-f="cfg"><div class="card"><h2>Na hora da venda</h2>${tap}${ocultos}
   <button class="btn primary block">Salvar</button></div></form>${pessoa}</main>`;
-  const equipe = (S.equipe || []).map(p => `<div class="line"><div class="grow"><b>${esc(p.nome)}</b><div class="muted small">${p.ativo === false ? 'desativado' : 'ativo'} · PIN ${p.pinEm ? 'de ' + fmtD(String(p.pinEm).slice(0, 10)) : 'definido'}${p.crm ? '' : ' · fora do CRM'}</div></div>
-    <button type="button" class="btn" style="min-height:40px" data-a="pinVend" data-id="${p.id}">PIN</button><button type="button" class="btn" style="min-height:40px" data-a="ativoVend" data-id="${p.id}">${p.ativo === false ? 'Reativar' : 'Desativar'}</button></div>`).join('')
-    + (S.cfg.crmEquipe || []).filter(m => !(S.equipe || []).some(p => p.crm === m.nome)).map(m => `<div class="line"><div class="grow"><b>${esc(m.nome)}</b><div class="muted small">do CRM · ainda sem PIN neste PDV</div></div><button type="button" class="btn" style="min-height:40px" data-a="addVendCrm" data-n="${esc(m.nome)}">Criar PIN</button></div>`).join('');
+  const equipe = (S.equipe || []).filter(p => p.ativo !== false).map(p => `<div class="line"><div class="grow"><b>${esc(p.nome)}</b><div class="muted small">${p.crm ? 'vende em show no CRM' + (p.nomeTiny ? ' · Tiny: ' + esc(p.nomeTiny) : '') : 'fora do CRM'}</div></div>${p.crm ? '' : `<button type="button" class="btn" style="min-height:40px" data-a="ativoVend" data-id="${p.id}">Desativar</button>`}</div>`).join('');
   return topo('Configurações', '', true) + `<main>${resumo}<form data-f="cfg">
   <div class="card"><h2>Na hora da venda</h2>${tap}</div>
   <div class="card"><h2>Este caixa</h2>
@@ -724,8 +727,8 @@ function vConfig() {
   <label class="f">Nome do caixa<input class="i" name="caixa" value="${esc(S.cfg.caixa)}" placeholder="ex.: Caixa 1 · Maquininha 6368" required></label>
   <label class="f">Código do caixa (entra no número da venda; diferente em cada celular)<input class="i" name="caixaCod" value="${esc(S.cfg.caixaCod || '')}" maxlength="4" placeholder="${esc(codCaixa())} (ex.: C1, C2)" style="text-transform:uppercase"></label>
   <label class="f">InfiniteTag da conta (só para o InfiniteTap, sem o $)<input class="i" name="tapHandle" value="${esc(S.cfg.tapHandle || '')}" autocapitalize="off" placeholder="ex.: indiaostore"></label></div>
-  <div class="card"><h2>Equipe dos shows</h2><p class="muted small">As pessoas vêm do CRM. Cada uma entra com o próprio e-mail e usa o PIN só para trocar de vendedor no mesmo celular.</p>
-  ${equipe || '<p class="muted small">Ninguém ainda.</p>'}
+  <div class="card"><h2>Equipe dos shows</h2><p class="muted small">Vem do CRM (quem vende em show). Cada pessoa vende no próprio celular, logada com o próprio e-mail. Só o gestor vende no nome de outra pessoa (pelo selo do topo).</p>
+  ${equipe || '<p class="muted small">Ninguém ainda: a lista chega do CRM quando houver internet.</p>'}
   ${c ? '<button type="button" class="btn block" style="margin-top:8px" data-a="pessoaNova">+ Cadastrar pessoa nova</button>' : '<p class="muted small">Para cadastrar alguém, entre com o login (precisa de internet).</p>'}
   <details class="mais"><summary>PIN do gestor</summary><p class="muted small">${S.cfg.pinHash ? 'Definido. Para trocar, digite um novo.' : '<b class="neg">Sem PIN: qualquer pessoa entra como gestor neste celular.</b>'} Serve para entrar como gestor sem internet.</p>
   <div class="grid2"><label class="f">Novo PIN (4 a 8 números)<input class="i" name="pinNovo" type="password" inputmode="numeric" autocomplete="off"></label><label class="f">Repetir<input class="i" name="pinConf" type="password" inputmode="numeric" autocomplete="off"></label></div></details></div>
@@ -1180,9 +1183,9 @@ function shShow() {
 function shPerfil() {
   const se = sessao();
   return `<div class="row"><h3 class="grow">${se ? 'Vendendo como ' + esc(se.nome) : 'Perfil'}</h3><button class="iconbtn" data-a="fechar">✕</button></div>
-  <button class="btn primary block" style="margin-bottom:8px" data-a="trocarVendedor">Trocar vendedor</button>
-  ${se ? '<button class="btn block" style="margin-bottom:8px" data-a="sairVendedor">Sair (encerrar minha sessão)</button>' : ''}
-  ${S.cfg.pinHash ? '<button class="btn block" data-a="entrarGestor">Entrar como gestor</button>' : ''}`;
+  ${S.cfg.sessao?.porGestor ? '<button class="btn primary block" style="margin-bottom:8px" data-a="sairVendedor">Voltar a vender no meu nome</button>' : ''}
+  ${gestor() ? '<button class="btn block" style="margin-bottom:8px" data-a="trocarVendedor">Vender no nome de outra pessoa</button>' : '<button class="btn block" style="margin-bottom:8px" data-a="contaTrocar">Sair / trocar de pessoa (entra com outro e-mail)</button>'}
+  ${S.cfg.pinHash && !gestor() ? '<button class="btn block" data-a="entrarGestor">Entrar como gestor</button>' : ''}`;
 }
 function shReimport() {
   return `<div class="row"><h3 class="grow">Reimportar carga</h3><button class="iconbtn" data-a="cancelarReimport">✕</button></div>
@@ -1395,8 +1398,8 @@ const A = {
   retroFim: () => { S.retro = null; S.cart = []; S.cartDesc = 0; S.pagamentos = []; render(); toast('Lançamento retroativo encerrado'); },
   entrarGestor: () => entrarGestor(),
   trocarVendedor: async () => { if (!temEquipe()) { toast('Cadastre a equipe em ⚙ (gestor)', null, true); return; } if (S.cart.length && !(await perguntar({ titulo: 'Trocar de vendedor?', texto: 'O carrinho atual será esvaziado.', ok: 'Trocar', semInput: true }))) { S.sheet = null; return render(); } S.sheet = null; S.cfg.sessao = null; await saveCfg(); S.cart = []; S.cartDesc = 0; S.pagamentos = []; render(); entrarVendedor(); },
-  sairVendedor: async () => { S.cfg.sessao = null; await saveCfg(); S.sheet = null; S.cart = []; render(); toast('Sessão encerrada'); },
-  perfil: () => { if (temEquipe() && !(S.cfg.pinHash && gestor())) { S.sheet = { k: 'perfil' }; renderSheet(); return; }
+  sairVendedor: async () => { S.cfg.sessao = null; await saveCfg(); S.sheet = null; S.cart = []; render(); toast('Vendendo no seu nome de novo'); },
+  perfil: () => { if (temEquipe() && (!(S.cfg.pinHash && gestor()) || gestorLogado())) { S.sheet = { k: 'perfil' }; renderSheet(); return; }
     if (S.cfg.pinHash && gestor()) { Perfil.ate = 0; S.view = S.view === 'lote' ? 'lote' : 'home'; if (!ABAS_VENDEDOR.includes(S.tab)) S.tab = 'vender'; render(); toast('Modo vendedor'); } else entrarGestor(); },
   corrigirData: async e => { const l = lote(); const sh = showAtual(l); (l.historico ||= []).push({ ts: now(), acao: 'data do show corrigida', motivo: `${sh.cidade}: ${fmtD(sh.data)} → ${fmtD(e.dataset.d)}`, quem: nomeVendedor() });
     sh.data = e.dataset.d; await saveLote(l); render(); toast('Data do show corrigida'); },
