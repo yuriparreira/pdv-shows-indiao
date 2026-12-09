@@ -111,6 +111,8 @@ textarea.i{padding:12px 14px;min-height:80px}
 .size.zero{opacity:.45}
 .size .badge{position:absolute;top:-6px;right:-6px;background:var(--orange);color:var(--on-orange);border-radius:99px;min-width:24px;height:24px;font-size:13px;display:grid;place-items:center}
 .line{display:flex;align-items:center;gap:10px;padding:10px 0;border-bottom:1px solid var(--line)}
+details.mais>summary{cursor:pointer;list-style:none;padding:6px 0;font-weight:700}details.mais>summary::-webkit-details-marker{display:none}details.mais>summary::before{content:'▸ ';color:var(--muted)}details.mais[open]>summary::before{content:'▾ '}details.mais>summary h2{margin:0}
+.salvar-fixo{position:sticky;bottom:0;z-index:10;background:var(--bg);padding:10px 0 calc(10px + env(safe-area-inset-bottom))}
 .line:last-child{border-bottom:0}
 .stepper{display:flex;align-items:center;gap:6px}
 .stepper button{width:48px;height:48px;border-radius:12px;background:var(--surface2);border:1px solid var(--line);font-size:22px;font-weight:800}

@@ -240,7 +240,7 @@ async function entrarVendedor(id) {
   S.cfg.sessao = { id: p.id, nome: p.nome, em: now() }; await saveCfg(); S.cart = []; S.cartDesc = 0; S.pagamentos = []; render(); toast(`Vendendo como ${p.nome}`); return true;
 }
 const ABAS_VENDEDOR = ['vender', 'vendas', 'movs', 'contagem'];
-const SO_GESTOR = new Set(['importarCaixa', 'destravar', 'fecharLote', 'corrigirData', 'precoItem', 'reabrirFin', 'concluirFin', 'enviarConfig', 'backupTudo', 'sincAgora',
+const SO_GESTOR = new Set(['importarCaixa', 'destravar', 'fecharLote', 'corrigirData', 'precoItem', 'reabrirFin', 'concluirFin', 'enviarConfig', 'backupTudo',
   'novaDesp', 'rmDesp', 'novoAjuste', 'rmAjuste', 'addOutro', 'rmOutro', 'csvTiny', 'tinyCsv', 'pdf', 'cancelarVenda', 'cancelarMov', 'contarCarga', 'reimportarCarga', 'excluirLote', 'restaurarLote', 'precoModelo', 'baixarFotos', 'ajusteDeTx', 'addVend', 'pinVend', 'ativoVend', 'contaEntrar', 'contaSair', 'addVendCrm', 'pessoaNova', 'retro', 'vendaAchada']);
 const precisaGestor = el => { const a = el.dataset.a; return SO_GESTOR.has(a) || (a === 'ir' && el.dataset.v === 'catalogo') || (a === 'tab' && !ABAS_VENDEDOR.includes(el.dataset.t)); };
 const saveLote = l => { l.atualizado = now(); return DB.put('lotes', l); };
@@ -694,50 +694,56 @@ function blocoShow(n, data, uf = '') {
     <label class="f">Evento / local (opcional)<input class="i" name="evento" placeholder="ex.: Rodeio de Arapongas"></label></div>`;
 }
 function vConfig() {
-  return topo('Configurações', '', true) + `<main><form data-f="cfg">
-  <label class="f">Seu nome (vendedor)<input class="i" name="vendedor" value="${esc(S.cfg.vendedor)}" required></label>
-  <label class="f">Nome deste caixa / aparelho<input class="i" name="caixa" value="${esc(S.cfg.caixa)}" placeholder="ex.: Caixa 1 · Maquininha 6368" required></label>
-  <label class="f">Código do caixa (curto e diferente em cada celular; entra no número da venda)<input class="i" name="caixaCod" value="${esc(S.cfg.caixaCod || '')}" maxlength="4" placeholder="${esc(codCaixa())} (ex.: C1, C2)" style="text-transform:uppercase"></label>
-  ${temEquipe() ? `<p class="muted small">Com equipe cadastrada, a venda vai para quem entrou com o PIN${sessao() ? ' (agora: ' + esc(sessao().nome) + ')' : ''}. "Seu nome" vale só quando o gestor vende sem entrar como vendedor.</p>` : ''}
-  <label class="f">Cobrar cartão neste celular<select class="i" name="tap"><option value="" ${!S.cfg.tap ? 'selected' : ''}>Na maquininha (digita o valor nela)</option><option value="1" ${S.cfg.tap ? 'selected' : ''}>No InfiniteTap (o PDV abre o app da InfinitePay com o valor)</option></select></label>
-  <label class="f">InfiniteTag da conta (opcional, só para o InfiniteTap, sem o $)<input class="i" name="tapHandle" value="${esc(S.cfg.tapHandle || '')}" autocapitalize="off" placeholder="ex.: indiaostore"></label>
-  <label class="f">Tema<select class="i" name="tema"><option value="dark" ${S.cfg.tema !== 'light' ? 'selected' : ''}>Escuro (show à noite)</option><option value="light" ${S.cfg.tema === 'light' ? 'selected' : ''}>Claro (sol forte)</option></select></label>
-  ${!gestor() ? `<button class="btn primary block">Salvar</button></form><div class="card" style="margin-top:16px"><h2>Perfil</h2><p class="muted small">Modo vendedor: vender, lançar bonificação e contar. O restante é do gestor.${S.cfg.conta ? ' Entrou como <b>' + esc(S.cfg.conta.nome) + '</b>.' : ''}</p>${S.cfg.conta || S.cfg.semLogin ? '<button class="btn block" style="margin-bottom:8px" data-a="contaTrocar">Sair / trocar de pessoa</button>' : ''}<button class="btn block" data-a="perfil">Entrar como gestor</button></div></main>` : `
-  <div class="card"><h2>PIN do gestor</h2><p class="muted small">${S.cfg.pinHash ? 'PIN definido. Para trocar, digite um novo.' : 'Sem PIN, qualquer pessoa acessa tudo.'} Com PIN, o app abre em modo vendedor (venda, bonificação e contagem) e o gestor entra pelo selo "👤 vendedor" no topo. O PIN vai junto no "Enviar configuração".</p>
-  <div class="grid2"><label class="f">Novo PIN (4 a 8 números)<input class="i" name="pinNovo" type="password" inputmode="numeric" autocomplete="off"></label><label class="f">Repetir PIN<input class="i" name="pinConf" type="password" inputmode="numeric" autocomplete="off"></label></div></div>
-  <div class="card"><h2>Login do CRM neste aparelho</h2>
-  ${S.cfg.conta ? `<p class="muted small">Entrou como <b>${esc(S.cfg.conta.nome)}</b>${S.cfg.conta.gestor ? ' (gestor)' : ''} em ${fmtDT(S.cfg.conta.em)}. O catálogo do Tiny e a equipe dos shows vêm por este login. Funciona sem internet; com internet, renova sozinho.</p>
-  <button type="button" class="btn block" data-a="contaTrocar">Sair / trocar de pessoa (volta à tela de entrada)</button>
-  ${S.cfg.conta.gestor ? '<button type="button" class="btn block" style="margin-top:8px" data-a="pessoaNova">+ Cadastrar pessoa nova (entra com o próprio e-mail)</button>' : ''}` : `<p class="muted small">Este celular está sem login (entrou com o PIN do gestor, sem internet).</p>
-  <button type="button" class="btn primary block" data-a="contaTrocar">Ir para a tela de entrada</button>`}</div>
-  <div class="card"><h2>Equipe de vendas</h2><p class="muted small">Cada vendedor entra no celular com o próprio PIN, vende no próprio nome e vê só as próprias vendas e bonificações. A lista vai para todos os celulares pela sincronização e no "Enviar configuração". Sem ninguém cadastrado, o app funciona como antes (nome do celular).</p>
-  ${(S.equipe || []).map(p => `<div class="line"><div class="grow"><b>${esc(p.nome)}</b><div class="muted small">${p.ativo === false ? 'desativado' : 'ativo'} · PIN ${p.pinEm ? 'definido em ' + fmtDT(p.pinEm) : 'definido'}${p.crm ? ' · CRM: ' + esc(p.crm) + (p.nomeTiny ? ' (Tiny: ' + esc(p.nomeTiny) + ')' : '') : ''}</div></div>
-    <button type="button" class="btn" style="min-height:40px" data-a="pinVend" data-id="${p.id}">Trocar PIN</button><button type="button" class="btn" style="min-height:40px" data-a="ativoVend" data-id="${p.id}">${p.ativo === false ? 'Reativar' : 'Desativar'}</button></div>`).join('') || '<p class="muted small">Ninguém cadastrado.</p>'}
-  ${(S.cfg.crmEquipe || []).filter(m => !(S.equipe || []).some(p => p.crm === m.nome)).map(m => `<div class="line"><div class="grow"><b>${esc(m.nome)}</b><div class="muted small">do CRM · ainda sem PIN neste PDV${m.nome_tiny ? ' · Tiny: ' + esc(m.nome_tiny) : ''}</div></div><button type="button" class="btn" style="min-height:40px" data-a="addVendCrm" data-n="${esc(m.nome)}">Cadastrar com PIN</button></div>`).join('')}
-  <button type="button" class="btn block" style="margin-top:8px" data-a="addVend">+ Cadastrar vendedor</button></div>
-  <div class="card"><h2>Notas à parte (relatório)</h2>
-  <label class="f">CFOP da bonificação<input class="i" name="cfopBonif" value="${esc(S.cfg.cfopBonif)}"></label>
-  <label class="f">CFOP da perda de contagem<input class="i" name="cfopPerda" value="${esc(S.cfg.cfopPerda)}"></label></div>
-  <div class="card"><h2>Margem por show</h2><p class="muted small">Alíquota efetiva do DAS (Simples Nacional), tratada como dedução da receita como na modelagem financeira. Comissão padrão é sugerida ao lançar a despesa.</p>
-  ${S.cfg.dasRef ? `<p class="small muted">Referência atual: ${esc(S.cfg.dasRef)}. Atualize todo mês depois do PGDAS-D (rotina em custos/ROTINA-CUSTOS.md).</p>` : ''}
-  <div class="grid2"><label class="f">DAS efetivo (%)<input class="i" name="das" inputmode="decimal" value="${String(S.cfg.das || 0).replace('.', ',')}"></label>
-  <label class="f">Comissão padrão (%)<input class="i" name="comissaoPct" inputmode="decimal" value="${String(S.cfg.comissaoPct || 0).replace('.', ',')}"></label></div></div>
-  <div class="card"><h2>Taxas estimadas da InfinitePay (%)</h2><p class="muted small">Usadas antes de importar o extrato. Débito, crédito à vista, 2x e 3x vêm do extrato de out/26; 4x a 6x são estimativa: confirme no app da InfinitePay.</p>
-  <div class="grid2">${[['debito', 'Débito'], ['c1', 'Crédito 1x'], ['c2', 'Crédito 2x'], ['c3', 'Crédito 3x'], ['c4', 'Crédito 4x'], ['c5', 'Crédito 5x'], ['c6', 'Crédito 6x']].map(([k, n]) => `<label class="f">${n}<input class="i" name="tx_${k}" inputmode="decimal" value="${String(S.cfg.taxas[k]).replace('.', ',')}"></label>`).join('')}</div></div>
-  <div class="card"><h2>Sincronização em tempo real</h2>
-  <p class="muted small">Com internet, cada venda, bonificação e lote vai para o servidor da Indião (Supabase, o mesmo do CRM), e as dos outros celulares chegam aqui a cada 15 s. Sem sinal, fica pendente e sobe quando voltar. O acesso é pelo login do CRM; a chave abaixo vale para celular sem login.</p>
-  <p class="muted small">A cópia na planilha Google foi desligada em 09/12/2026: as vendas vão só para o servidor da Indião.</p>
+  // v2.2 (Yuri, 09/12: revisão de UI/UX): resumo no topo; o que a equipe usa primeiro; gestor depois; financeiro e avançado recolhidos.
+  const g = gestor(), c = S.cfg.conta, quem = sessao()?.nome || c?.nome || S.cfg.vendedor || '—';
+  const sinc = !Sinc.ativo() ? '<span class="neg">desligada (sem login)</span>' : Sinc.erro ? `<span class="neg">erro: ${esc(Sinc.erro)}</span>`
+    : Sinc.nPend() ? `${Sinc.nPend()} pendente(s) · ${navigator.onLine ? 'enviando' : 'sem internet'}` : `ok${Sinc.st.ultimo ? ' · ' + fmtDT(Sinc.st.ultimo) : ''}`;
+  const tap = `<label class="f">Cobrar cartão neste celular<select class="i" name="tap"><option value="" ${!S.cfg.tap ? 'selected' : ''}>Na maquininha</option><option value="1" ${S.cfg.tap ? 'selected' : ''}>No InfiniteTap (celular)</option></select></label>
+  <p class="muted small" style="margin:-4px 0 10px">${S.cfg.tap ? 'O PDV abre o InfiniteTap com o valor.' : 'Você digita o valor na maquininha.'}</p>
+  <label class="f">Tema<select class="i" name="tema"><option value="dark" ${S.cfg.tema !== 'light' ? 'selected' : ''}>Escuro (show à noite)</option><option value="light" ${S.cfg.tema === 'light' ? 'selected' : ''}>Claro (sol forte)</option></select></label>`;
+  const resumo = `<div class="card"><h2>Este celular</h2>
+  <div class="line"><span class="grow muted small">Usando agora</span><b>${esc(quem)}${g ? ' · gestor' : ''}</b></div>
+  <div class="line"><span class="grow muted small">Caixa</span><b>${esc(S.cfg.caixa || 'sem nome')} · ${esc(codCaixa())}</b></div>
+  <div class="line"><span class="grow muted small">Sincronização</span><span class="small">${sinc}</span></div>
+  <div class="line" style="border-bottom:0"><span class="grow muted small">Versão</span><span class="small">2.2</span></div>
+  ${Sinc.ativo() ? '<button type="button" class="btn block" style="margin-top:8px" data-a="sincAgora">Sincronizar agora</button>' : ''}</div>`;
+  const pessoa = `<div class="card"><h2>Quem está usando</h2>
+  <p class="muted small">${c ? `Entrou como <b>${esc(c.nome)}</b> em ${fmtDT(c.em)}. Funciona sem internet; com internet, o login renova sozinho.` : 'Este celular está sem login (entrou com o PIN do gestor, sem internet). Entre com o e-mail quando tiver sinal.'}</p>
+  <button type="button" class="btn block" data-a="contaTrocar">${c || S.cfg.semLogin ? 'Sair / trocar de pessoa' : 'Ir para a tela de entrada'}</button>
+  ${!g ? '<button type="button" class="btn block" style="margin-top:8px" data-a="perfil">Entrar como gestor</button>' : ''}</div>`;
+  const ocultos = `<input type="hidden" name="vendedor" value="${esc(S.cfg.vendedor || c?.nome || '')}"><input type="hidden" name="caixa" value="${esc(S.cfg.caixa || '')}"><input type="hidden" name="caixaCod" value="${esc(S.cfg.caixaCod || '')}">`;
+  if (!g) return topo('Configurações', '', true) + `<main>${resumo}<form data-f="cfg"><div class="card"><h2>Na hora da venda</h2>${tap}${ocultos}
+  <button class="btn primary block">Salvar</button></div></form>${pessoa}</main>`;
+  const equipe = (S.equipe || []).map(p => `<div class="line"><div class="grow"><b>${esc(p.nome)}</b><div class="muted small">${p.ativo === false ? 'desativado' : 'ativo'} · PIN ${p.pinEm ? 'de ' + fmtD(String(p.pinEm).slice(0, 10)) : 'definido'}${p.crm ? '' : ' · fora do CRM'}</div></div>
+    <button type="button" class="btn" style="min-height:40px" data-a="pinVend" data-id="${p.id}">PIN</button><button type="button" class="btn" style="min-height:40px" data-a="ativoVend" data-id="${p.id}">${p.ativo === false ? 'Reativar' : 'Desativar'}</button></div>`).join('')
+    + (S.cfg.crmEquipe || []).filter(m => !(S.equipe || []).some(p => p.crm === m.nome)).map(m => `<div class="line"><div class="grow"><b>${esc(m.nome)}</b><div class="muted small">do CRM · ainda sem PIN neste PDV</div></div><button type="button" class="btn" style="min-height:40px" data-a="addVendCrm" data-n="${esc(m.nome)}">Criar PIN</button></div>`).join('');
+  return topo('Configurações', '', true) + `<main>${resumo}<form data-f="cfg">
+  <div class="card"><h2>Na hora da venda</h2>${tap}</div>
+  <div class="card"><h2>Este caixa</h2>
+  ${c ? `<input type="hidden" name="vendedor" value="${esc(S.cfg.vendedor || c.nome)}">` : `<label class="f">Nome de quem vende (sem login)<input class="i" name="vendedor" value="${esc(S.cfg.vendedor)}" required></label>`}
+  <label class="f">Nome do caixa<input class="i" name="caixa" value="${esc(S.cfg.caixa)}" placeholder="ex.: Caixa 1 · Maquininha 6368" required></label>
+  <label class="f">Código do caixa (entra no número da venda; diferente em cada celular)<input class="i" name="caixaCod" value="${esc(S.cfg.caixaCod || '')}" maxlength="4" placeholder="${esc(codCaixa())} (ex.: C1, C2)" style="text-transform:uppercase"></label>
+  <label class="f">InfiniteTag da conta (só para o InfiniteTap, sem o $)<input class="i" name="tapHandle" value="${esc(S.cfg.tapHandle || '')}" autocapitalize="off" placeholder="ex.: indiaostore"></label></div>
+  <div class="card"><h2>Equipe dos shows</h2><p class="muted small">As pessoas vêm do CRM. Cada uma entra com o próprio e-mail e usa o PIN só para trocar de vendedor no mesmo celular.</p>
+  ${equipe || '<p class="muted small">Ninguém ainda.</p>'}
+  ${c ? '<button type="button" class="btn block" style="margin-top:8px" data-a="pessoaNova">+ Cadastrar pessoa nova</button>' : '<p class="muted small">Para cadastrar alguém, entre com o login (precisa de internet).</p>'}
+  <details class="mais"><summary>PIN do gestor</summary><p class="muted small">${S.cfg.pinHash ? 'Definido. Para trocar, digite um novo.' : '<b class="neg">Sem PIN: qualquer pessoa entra como gestor neste celular.</b>'} Serve para entrar como gestor sem internet.</p>
+  <div class="grid2"><label class="f">Novo PIN (4 a 8 números)<input class="i" name="pinNovo" type="password" inputmode="numeric" autocomplete="off"></label><label class="f">Repetir<input class="i" name="pinConf" type="password" inputmode="numeric" autocomplete="off"></label></div></details></div>
+  <details class="card mais"><summary><h2 style="display:inline">Financeiro dos shows</h2></summary>
+  <p class="muted small">Entram no relatório de margem por show. A comissão de cada vendedor segue a regra do CRM (só sobre as próprias vendas): lance em Despesas, por vendedor.</p>
+  <label class="f">DAS efetivo (%)<input class="i" name="das" inputmode="decimal" value="${String(S.cfg.das || 0).replace('.', ',')}"></label>
+  ${S.cfg.dasRef ? `<p class="small muted">${esc(S.cfg.dasRef)}. Atualize todo mês depois do PGDAS-D.</p>` : '<p class="small neg">Sem DAS informado: a margem sai sem o imposto.</p>'}
+  <p class="muted small" style="margin-top:10px">Taxas estimadas da InfinitePay (%), usadas até importar o extrato. 4x a 6x são estimativa.</p>
+  <div class="grid2">${[['debito', 'Débito'], ['c1', 'Crédito 1x'], ['c2', 'Crédito 2x'], ['c3', 'Crédito 3x'], ['c4', 'Crédito 4x'], ['c5', 'Crédito 5x'], ['c6', 'Crédito 6x']].map(([k, n]) => `<label class="f">${n}<input class="i" name="tx_${k}" inputmode="decimal" value="${String(S.cfg.taxas[k]).replace('.', ',')}"></label>`).join('')}</div>
+  <div class="grid2"><label class="f">CFOP bonificação<input class="i" name="cfopBonif" value="${esc(S.cfg.cfopBonif)}"></label><label class="f">CFOP perda de contagem<input class="i" name="cfopPerda" value="${esc(S.cfg.cfopPerda)}"></label></div></details>
+  <details class="card mais"><summary><h2 style="display:inline">Avançado</h2></summary>
+  <label class="f">Chave da sincronização (só para celular sem login)<input class="i" name="sincChave" type="password" value="${esc(S.cfg.sincChave || '')}" autocomplete="off"></label>
   <input type="hidden" name="sincUrl" value="${esc(S.cfg.sincUrl || '')}">
-  <label class="f">Chave<input class="i" name="sincChave" value="${esc(S.cfg.sincChave || '')}" autocomplete="off"></label>
-  <p class="small ${Sinc.erro ? 'neg' : 'muted'}">${Sinc.ativo() ? (Sinc.erro ? 'Erro: ' + esc(Sinc.erro) : `Última sincronização: ${Sinc.st.ultimo ? fmtDT(Sinc.st.ultimo) : 'ainda não'} · ${Sinc.nPend()} pendentes`) : 'Desligada.'}</p>
-  ${Sinc.ativo() ? '<button type="button" class="btn block" data-a="sincAgora">Sincronizar agora</button>' : ''}</div>
-  <button class="btn primary block">Salvar</button></form>
-  <div class="card" style="margin-top:16px"><h2>Configurar outro celular</h2>
-  <p class="muted small">Gera um arquivo com o catálogo, a tabela Shows e Eventos, os lotes abertos (pedido, shows e carga) com as vendas, os CFOPs, as taxas e a sincronização. No outro celular: tela inicial › <b>Receber arquivo</b>. Vale também sem internet (WhatsApp, Bluetooth, cabo).</p>
-  <button class="btn block" data-a="enviarConfig">Enviar configuração</button></div>
-  <div class="card"><h2>Armazenamento</h2><p class="muted small" id="persist">Verificando…</p>
-  <button class="btn block" data-a="backupTudo">Baixar backup completo</button></div>
-  <p class="muted small">Versão 2.1 · ${Sinc.ativo() ? 'Sincronizando com o servidor da Indião (Supabase) quando houver internet.' : 'Os dados ficam só neste aparelho até você exportar.'}</p></main>`}`;
+  <p class="muted small">Celular novo: abra pdv.indiaostore.com.br e entre com o e-mail; catálogo, tabela, equipe e lotes chegam sozinhos. O arquivo abaixo é só para celular que vai ficar sem internet. <b>Ele leva a chave e o PIN do gestor: não mande para fora da equipe.</b></p>
+  <button type="button" class="btn block" data-a="enviarConfig">Enviar configuração (arquivo)</button>
+  <p class="muted small" id="persist" style="margin-top:12px">Verificando…</p>
+  <button type="button" class="btn block" data-a="backupTudo">Baixar backup completo</button></details>
+  <div class="salvar-fixo"><button class="btn primary block">Salvar</button></div></form>${pessoa}</main>`;
 }
 function vCatalogo() {
   const ps = [...S.produtos.values()]; const mods = agrupar(ps);
@@ -1214,7 +1220,7 @@ function shDespesa() {
   <label class="f">Tipo<select class="i" name="cat" data-in="despCat">${CATS_DESP.map(c => `<option ${c === cat ? 'selected' : ''}>${c}</option>`).join('')}</select></label>
   <label class="f">De qual show<select class="i" name="showId"><option value="">Todo o lote (rateio pela receita)</option>${(l.shows || []).map(s => `<option value="${s.id}" ${s.id === showAtual(l)?.id ? 'selected' : ''}>${esc(s.cidade)}/${s.uf} · ${fmtD(s.data)}</option>`).join('')}</select></label>
   <div class="grid2"><label class="f">Forma<select class="i" name="tipo" data-in="despTipo"><option value="valor" ${!pct ? 'selected' : ''}>Valor (R$)</option><option value="pct" ${pct ? 'selected' : ''}>% sobre a venda</option></select></label>
-  <label class="f">${pct ? 'Percentual' : 'Valor (R$)'}<input class="i" name="valor" inputmode="decimal" required value="${pct && S.cfg.comissaoPct ? String(S.cfg.comissaoPct).replace('.', ',') : ''}"></label></div>
+  <label class="f">${pct ? 'Percentual' : 'Valor (R$)'}<input class="i" name="valor" inputmode="decimal" required value=""></label></div>
   ${pct ? (() => { const ops = {}; equipeAtiva().forEach(p => ops[p.id] = p.nome); vendasLote(l).forEach(v => ops[chaveVend(v)] ||= nomeVend(v));
     return `<label class="f">Sobre quais vendas<select class="i" name="vendedorKey"><option value="">Todas as vendas (do show ou do lote)</option>${Object.entries(ops).map(([k, n]) => `<option value="${esc(k)}">Só as vendas de ${esc(n)}</option>`).join('')}</select></label>
     <p class="muted small">Por vendedor: o percentual incide só sobre as vendas dele (inclui venda achada na conferência com o nome dele). Lance uma comissão para cada vendedor.</p>`; })() : ''}
@@ -1491,7 +1497,7 @@ async function salvarMov(fd) {
 document.addEventListener('submit', async ev => {
   const f = ev.target; const k = f.dataset.f; if (!k) return; ev.preventDefault(); const fd = new FormData(f);
   if (k === 'texto') { const r = S.sheet.res; const v = fd.get('v'); S.sheet = null; r && r(v); return; }
-  if (k === 'cfg' && !fd.has('cfopBonif')) { S.cfg.vendedor = fd.get('vendedor').trim(); S.cfg.caixa = fd.get('caixa').trim(); S.cfg.caixaCod = (fd.get('caixaCod') || '').trim().toUpperCase(); S.cfg.tema = fd.get('tema'); salvarTapCfg(fd); await saveCfg(); S.view = 'home'; render(); toast('Salvo'); return; }
+  if (k === 'cfg' && !fd.has('cfopBonif')) { S.cfg.tema = fd.get('tema'); salvarTapCfg(fd); await saveCfg(); S.view = 'home'; render(); toast('Salvo'); return; }
   if (k === 'cfg') { const pn = (fd.get('pinNovo') || '').trim();
     if (pn) { if (!/^\d{4,8}$/.test(pn) || pn !== (fd.get('pinConf') || '').trim()) { toast('PIN: 4 a 8 números, iguais nos dois campos', null, true); return; } S.cfg.pinHash = await hashPin(pn); Perfil.ate = Date.now() + 15 * 60e3; }
     S.cfg.vendedor = fd.get('vendedor').trim(); S.cfg.caixa = fd.get('caixa').trim(); S.cfg.caixaCod = (fd.get('caixaCod') || '').trim().toUpperCase(); S.cfg.tema = fd.get('tema'); salvarTapCfg(fd); S.cfg.cfopBonif = fd.get('cfopBonif').trim(); S.cfg.cfopPerda = fd.get('cfopPerda').trim(); if (num(fd.get('das')) !== S.cfg.das) S.cfg.dasRef = `informado em ${fmtDT(now())} por ${S.cfg.vendedor || '—'}`; S.cfg.das = num(fd.get('das')); S.cfg.comissaoPct = num(fd.get('comissaoPct')); Object.keys(S.cfg.taxas).forEach(k => { if (fd.get('tx_' + k) !== null) S.cfg.taxas[k] = num(fd.get('tx_' + k)); });
