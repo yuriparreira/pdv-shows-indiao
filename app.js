@@ -687,12 +687,12 @@ function vConfig() {
   <label class="f">Cobrar cartão neste celular<select class="i" name="tap"><option value="" ${!S.cfg.tap ? 'selected' : ''}>Na maquininha (digita o valor nela)</option><option value="1" ${S.cfg.tap ? 'selected' : ''}>No InfiniteTap (o PDV abre o app da InfinitePay com o valor)</option></select></label>
   <label class="f">InfiniteTag da conta (opcional, só para o InfiniteTap, sem o $)<input class="i" name="tapHandle" value="${esc(S.cfg.tapHandle || '')}" autocapitalize="off" placeholder="ex.: indiaostore"></label>
   <label class="f">Tema<select class="i" name="tema"><option value="dark" ${S.cfg.tema !== 'light' ? 'selected' : ''}>Escuro (show à noite)</option><option value="light" ${S.cfg.tema === 'light' ? 'selected' : ''}>Claro (sol forte)</option></select></label>
-  ${!gestor() ? `<button class="btn primary block">Salvar</button></form><div class="card" style="margin-top:16px"><h2>Perfil</h2><p class="muted small">Modo vendedor: vender, lançar bonificação e contar. O restante é do gestor.</p><button class="btn block" data-a="perfil">Entrar como gestor</button></div></main>` : `
+  ${!gestor() ? `<button class="btn primary block">Salvar</button></form><div class="card" style="margin-top:16px"><h2>Perfil</h2><p class="muted small">Modo vendedor: vender, lançar bonificação e contar. O restante é do gestor.${S.cfg.conta ? ' Entrou como <b>' + esc(S.cfg.conta.nome) + '</b>.' : ''}</p>${S.cfg.conta || S.cfg.semLogin ? '<button class="btn block" style="margin-bottom:8px" data-a="contaTrocar">Sair / trocar de pessoa</button>' : ''}<button class="btn block" data-a="perfil">Entrar como gestor</button></div></main>` : `
   <div class="card"><h2>PIN do gestor</h2><p class="muted small">${S.cfg.pinHash ? 'PIN definido. Para trocar, digite um novo.' : 'Sem PIN, qualquer pessoa acessa tudo.'} Com PIN, o app abre em modo vendedor (venda, bonificação e contagem) e o gestor entra pelo selo "👤 vendedor" no topo. O PIN vai junto no "Enviar configuração".</p>
   <div class="grid2"><label class="f">Novo PIN (4 a 8 números)<input class="i" name="pinNovo" type="password" inputmode="numeric" autocomplete="off"></label><label class="f">Repetir PIN<input class="i" name="pinConf" type="password" inputmode="numeric" autocomplete="off"></label></div></div>
   <div class="card"><h2>Login do CRM neste aparelho</h2>
   ${S.cfg.conta ? `<p class="muted small">Entrou como <b>${esc(S.cfg.conta.nome)}</b>${S.cfg.conta.gestor ? ' (gestor)' : ''} em ${fmtDT(S.cfg.conta.em)}. O catálogo do Tiny e a equipe dos shows vêm por este login. Funciona sem internet; com internet, renova sozinho.</p>
-  <button type="button" class="btn block" data-a="contaTrocar">Trocar de pessoa (volta à tela de entrada)</button>
+  <button type="button" class="btn block" data-a="contaTrocar">Sair / trocar de pessoa (volta à tela de entrada)</button>
   ${S.cfg.conta.gestor ? '<button type="button" class="btn block" style="margin-top:8px" data-a="pessoaNova">+ Cadastrar pessoa nova (entra com o próprio e-mail)</button>' : ''}` : `<p class="muted small">Este celular está sem login (entrou com o PIN do gestor, sem internet).</p>
   <button type="button" class="btn primary block" data-a="contaTrocar">Ir para a tela de entrada</button>`}</div>
   <div class="card"><h2>Equipe de vendas</h2><p class="muted small">Cada vendedor entra no celular com o próprio PIN, vende no próprio nome e vê só as próprias vendas e bonificações. A lista vai para todos os celulares pela sincronização e no "Enviar configuração". Sem ninguém cadastrado, o app funciona como antes (nome do celular).</p>
@@ -721,7 +721,7 @@ function vConfig() {
   <button class="btn block" data-a="enviarConfig">Enviar configuração</button></div>
   <div class="card"><h2>Armazenamento</h2><p class="muted small" id="persist">Verificando…</p>
   <button class="btn block" data-a="backupTudo">Baixar backup completo</button></div>
-  <p class="muted small">Versão 1.9.1 · ${Sinc.ativo() ? 'Sincronizando com a planilha da Indião quando houver internet.' : 'Os dados ficam só neste aparelho até você exportar.'}</p></main>`}`;
+  <p class="muted small">Versão 1.9.2 · ${Sinc.ativo() ? 'Sincronizando com a planilha da Indião quando houver internet.' : 'Os dados ficam só neste aparelho até você exportar.'}</p></main>`}`;
 }
 function vCatalogo() {
   const ps = [...S.produtos.values()]; const mods = agrupar(ps);
@@ -1260,7 +1260,7 @@ const A = {
     catch (x) { toast('Não entrou: ' + x.message, null, true); } },
   entSemLogin: async () => { if (await entrarGestor()) { S.cfg.semLogin = now(); saveCfg(); render(); } },
   contaTrocar: async () => { const ok = await perguntar({ titulo: 'Trocar de pessoa?', texto: 'Este celular volta para a tela de entrada. Vendas e lotes guardados continuam aqui.', semInput: true, ok: 'Trocar', perigo: true }); S.sheet = null;
-    if (ok) { await Conta.sair(); S.view = 'home'; S.login = null; } render(); },
+    if (ok) { await Conta.sair(); S.cfg.semLogin = null; saveCfg(); Perfil.ate = 0; S.view = 'home'; S.login = null; } render(); },
   pessoaNova: async () => {
     const nome = String(await perguntar({ titulo: 'Cadastrar pessoa nova', texto: 'Ela entra no PDV com o próprio e-mail.', ph: 'nome (como vai aparecer)', obrig: true, ok: 'Próximo' }) || '').trim(); S.sheet = null; if (!nome) return render();
     const email = String(await perguntar({ titulo: `E-mail de ${nome}`, texto: 'É para onde vai o código de entrada.', ph: 'e-mail', obrig: true, ok: 'Próximo' }) || '').trim(); S.sheet = null; if (!email) return render();
