@@ -164,7 +164,7 @@ const Sinc = {
       if (S.equipeEm && S.equipeEm >= doc.em) return false;
       const rem = doc.v || [], junta = juntarEquipe(S.equipe || [], rem);
       S.equipe = junta;
-      if (JSON.stringify(junta) !== JSON.stringify(rem)) { await salvarEquipe(); return true; } // juntou algo daqui: sobe a lista completa
+      if (equipeCanon(junta) !== equipeCanon(rem)) { await salvarEquipe(); return true; } // juntou algo daqui: sobe a lista completa
       S.equipeEm = doc.em; await DB.put('meta', { k: 'equipe', v: S.equipe, em: doc.em }, true); return true;
     }
     if (t === 'catalogo') {
@@ -185,7 +185,7 @@ const Sinc = {
     finally { this.rodando = false; }
   },
   selo() {
-    if (!this.ativo()) return navigator.onLine ? ['on', '● online'] : ['off', '● offline'];
+    if (!this.ativo()) { const n = this.nPend(); return n ? ['off', `● ${n} pend. · entre com e-mail`] : navigator.onLine ? ['on', '● online'] : ['off', '● offline']; }
     const n = this.nPend();
     if (!navigator.onLine) return ['off', `● offline${n ? ' · ' + n + ' pend.' : ''}`];
     if (this.erro) return ['off', /sem acesso|jwt|token|auth|401|login/i.test(this.erro) ? '● entre de novo' : '● erro sinc.'];
@@ -229,37 +229,47 @@ const idCrm = nome => 'crm:' + norm(nome).trim().replace(/\s+/g, '-');
 const SESSAO_H = 12; // a sessão do vendedor vence em 12 h (show seguinte pede o PIN de novo)
 const sessao = () => {
   const x = S.cfg.sessao;
-  if (x && x.porGestor && equipeAtiva().some(p => p.id === x.id)) {
+  if (x && x.porGestor && vendedorLogado() && Date.now() >= Perfil.ate) { S.cfg.sessao = null; saveCfg(); } // o gestor saiu: volta para o dono do celular e não reaparece
+  else if (x && x.porGestor && equipeAtiva().some(p => p.id === x.id)) {
     // celular do vendedor: vale só enquanto o gestor está no modo gestor; celular sem login: 12 h desde a última venda; celular do gestor: 12 h
     const ok = vendedorLogado() ? Date.now() < Perfil.ate : Date.now() - new Date(x.em) < SESSAO_H * 3600e3;
     if (ok) return x;
   }
   // v1.9: sem troca por PIN, quem vende é quem entrou com o login do CRM neste aparelho
-  const c = S.cfg.conta; if (!c) return null; const p = equipeAtiva().find(q => q.crm === c.nome);
+  const c = S.cfg.conta; if (!c) return null; const p = equipeAtiva().find(q => q.crm === c.nome) || equipeAtiva().find(q => (q.ids || []).includes(idCrm(c.nome)));
   // logado mas fora da lista deste celular (lista ainda não chegou): vende no próprio nome, com o id fixo do CRM
   return p ? { id: p.id, nome: p.nome, em: c.em } : { id: idCrm(c.nome), nome: c.nome, em: c.em };
 };
+// v2.3: a mesma pessoa pode ter um id antigo e um 'crm:<nome>' (apelido): todo lugar que compara pessoa usa o id canônico
+const idCanon = id => { if (!id) return id; const p = (S.equipe || []).find(q => q.id === id || (q.ids || []).includes(id)); return p ? p.id : id; };
 const nomeVendedor = () => sessao()?.nome || S.cfg.vendedor;
-const minha = x => gestor() || !temEquipe() || (x.vendedorId ? x.vendedorId === sessao()?.id : (x.vendedor || x.quem) === sessao()?.nome);
+const minha = x => gestor() || !temEquipe() || (x.vendedorId ? idCanon(x.vendedorId) === idCanon(sessao()?.id) : (x.vendedor || x.quem) === sessao()?.nome);
 const codCaixa = () => (S.cfg.caixaCod || 'C' + (S.cfg.aparelho || 'X').slice(-3)).toUpperCase();
-const chaveVend = x => x.vendedorId || (S.equipe || []).find(p => p.nome.toLowerCase() === String(x.vendedor || x.quem || '').trim().toLowerCase())?.id || 'nome:' + (x.vendedor || x.quem || '—');
+const chaveVend = x => idCanon(x.vendedorId) || (S.equipe || []).find(p => p.nome.toLowerCase() === String(x.vendedor || x.quem || '').trim().toLowerCase())?.id || 'nome:' + (x.vendedor || x.quem || '—');
 const nomeVend = x => (S.equipe || []).find(p => p.id === chaveVend(x))?.nome || x.vendedor || x.quem || '—';
 const numVenda = v => v.cx ? `${v.cx}-${v.num}` : `#${v.num}`;
 const pinVendedor = (id, pin) => hashPin(id + ':' + pin);
 // v2.3: junta duas listas da equipe (a recebida manda no que tiver); a mesma pessoa do CRM com dois ids fica com o id antigo
 function juntarEquipe(loc, rem) {
   const m = new Map(); loc.forEach(p => m.set(p.id, p)); rem.forEach(p => m.set(p.id, p));
+  const remCrm = new Map(rem.filter(p => p.crm).map(p => [p.crm, p]));
   const porCrm = new Map(), out = [];
   for (const p of m.values()) {
     if (!p.crm) { out.push(p); continue; }
     const q = porCrm.get(p.crm);
     if (!q) { porCrm.set(p.crm, p); continue; }
-    const fica = String(q.id).startsWith('crm:') && !String(p.id).startsWith('crm:') ? p : q, sai = fica === p ? q : p;
-    porCrm.set(p.crm, { ...fica, ativo: fica.ativo !== false || sai.ativo !== false });
+    const novo = id => !String(id).startsWith('crm:');
+    const fica = novo(p.id) && !novo(q.id) ? p : novo(q.id) && !novo(p.id) ? q : (String(p.id) < String(q.id) ? p : q), sai = fica === p ? q : p;
+    const ids = [...new Set([...(fica.ids || []), ...(sai.ids || []), sai.id])].filter(i => i !== fica.id).sort();
+    const ref = remCrm.get(p.crm) || fica; // 'ativo' manda a lista recebida (mais nova), não o OU
+    porCrm.set(p.crm, { ...fica, ids, ativo: ref.ativo !== false });
   }
-  return out.concat([...porCrm.values()]);
+  const chave = p => (p.crm || p.nome || '') + '|' + p.id;
+  return out.concat([...porCrm.values()]).sort((a, b) => chave(a).localeCompare(chave(b)));
 }
-async function salvarEquipe() { S.equipeEm = now(); await DB.put('meta', { k: 'equipe', v: S.equipe, em: S.equipeEm }); }
+// forma canônica para comparar listas sem depender da ordem nem da ordem das chaves
+const equipeCanon = a => JSON.stringify([...a].map(p => [p.id, p.nome || '', p.crm || '', p.nomeTiny || '', p.ativo !== false, [...(p.ids || [])].sort()]).sort());
+async function salvarEquipe(semData) { S.equipeEm = semData ? (S.equipeEm || '') : now(); await DB.put('meta', { k: 'equipe', v: S.equipe, em: S.equipeEm }); }
 async function entrarVendedor(id) {
   let p = id ? equipeAtiva().find(x => x.id === id) : null;
   if (!p) { // sem nome escolhido: mostra a tela com os vendedores
@@ -267,8 +277,8 @@ async function entrarVendedor(id) {
   // v2.3 (Yuri, 09/12): sem PIN de vendedor; cada um vende no próprio celular, logado. Só o gestor vende no nome de outra pessoa.
   S.sheet = null;
   if (!gestor()) { render(); toast('Só o gestor vende no nome de outra pessoa. Para trocar, saia e entre com o seu e-mail.', null, true); return false; }
-  S.cfg.sessao = { id: p.id, nome: p.nome, em: now(), porGestor: S.cfg.conta?.nome || 'gestor' }; await saveCfg(); S.cart = []; S.cartDesc = 0; S.pagamentos = [];
-  if (!S.cfg.conta) { Perfil.ate = 0; render(); toast(`Pronto: o celular está com ${p.nome}. Para voltar, o gestor entra com o PIN.`); return true; }
+  S.cfg.sessao = { id: p.id, nome: p.nome, em: now(), porGestor: S.cfg.conta?.gestor ? S.cfg.conta.nome : 'gestor (PIN)' }; await saveCfg(); S.cart = []; S.cartDesc = 0; S.pagamentos = [];
+  if (!S.cfg.conta) { Perfil.ate = 0; S.retro = null; render(); toast(`Pronto: o celular está com ${p.nome}. Para voltar, o gestor entra com o PIN.`); return true; }
   render(); toast(`Vendendo como ${p.nome} (lançado pelo gestor)`); return true;
 }
 const ABAS_VENDEDOR = ['vender', 'vendas', 'movs', 'contagem'];
@@ -519,7 +529,7 @@ const Conta = {
   },
   async equipe() {
     const { data, error } = await this.cli().rpc('pdv_equipe'); if (error) return;
-    S.cfg.crmEquipe = Array.isArray(data) ? data : []; saveCfg(); let mud = false;
+    S.cfg.crmEquipe = Array.isArray(data) ? data : []; saveCfg(); let mud = false; const novoAparelho = !S.equipeEm;
     for (const m of S.cfg.crmEquipe) {
       // liga pelo vínculo já feito, pelo mesmo nome ou pelo começo do nome no Tiny ("Ian Lucas" = "Ian Lucas de Freitas"); não renomeia nem mexe no PIN
       const nn = x => norm(String(x || '')).trim(), tiny = nn(m.nome_tiny);
@@ -531,7 +541,7 @@ const Conta = {
       for (const m of S.cfg.crmEquipe) if (!(S.equipe || []).some(x => x.crm === m.nome)) { (S.equipe ||= []).push({ id: idCrm(m.nome), nome: m.nome, ativo: true, crm: m.nome, nomeTiny: m.nome_tiny || '' }); mud = true; }
       for (const x of S.equipe || []) { const noCrm = x.crm && S.cfg.crmEquipe.some(m => m.nome === x.crm); if (x.crm && x.ativo !== (noCrm ? true : false)) { x.ativo = noCrm; mud = true; } }
     }
-    if (mud) await salvarEquipe();
+    if (mud) await salvarEquipe(novoAparelho);
   },
   async sair() { try { await this.cli()?.auth.signOut(); } catch (e) { } delete S.cfg.conta; S.cfg.sessao = null; saveCfg(); },
   // v1.9: login na entrada. O celular só vê nomes; o código é mandado e conferido pela função pdv-login.
@@ -549,7 +559,7 @@ const Conta = {
       const m = (S.cfg.crmEquipe || []).find(x => x.nome === S.cfg.conta.nome) || {};
       (S.equipe ||= []).push({ id: idCrm(S.cfg.conta.nome), nome: S.cfg.conta.nome, ativo: true, crm: S.cfg.conta.nome, nomeTiny: m.nome_tiny || '' }); await salvarEquipe();
     }
-    S.cfg.sessao = null; S.cfg.semLogin = null; S.cfg.vendedor = S.cfg.conta.nome; saveCfg();
+    S.cfg.sessao = null; S.cfg.semLogin = null; S.cfg.anterior = null; S.cfg.vendedor = S.cfg.conta.nome; saveCfg();
   },
 };
 const PDV_LOGIN = SB_URL + '/functions/v1/pdv-login';
@@ -567,6 +577,7 @@ function vEntrada() {
     <input class="i" id="entEmail" type="email" inputmode="email" autocomplete="email" autocapitalize="off" value="${esc(S.cfg.ultimoEmail || '')}" placeholder="seu e-mail" style="width:100%;margin:10px 0">
     <button class="btn primary block" data-a="entEmail">Receber código</button>
     ${navigator.onLine ? '' : '<p class="muted small">Sem internet: conecte o celular para entrar pela primeira vez.</p>'}</div>
+    ${S.cfg.anterior ? `<button class="btn block" data-a="entAnterior" style="margin-top:12px">Voltar para quem estava neste celular</button>` : ''}
     ${S.cfg.pinHash ? `<button class="btn block" data-a="entSemLogin" style="margin-top:12px">Sem internet? Continuar com o PIN do gestor</button>` : ''}`}</main>`;
 }
 // v1.7 (09/12/2026): catálogo e tabela "Shows e Eventos" direto do Tiny pela API (função pdv-catalogo no Supabase, a mesma base do CRM).
@@ -667,7 +678,7 @@ function shRetro() {
   const l = lote(); const r = S.retro || {}; const sh = (l.shows || []);
   const dataPadrao = r.ts ? toLocal(r.ts) : (showAtual(l)?.data || today()) + 'T22:00';
   // com equipe cadastrada, só ela (chave única por vendedor); sem equipe, os nomes digitados no lote
-  const ops = temEquipe() ? equipeAtiva().filter(p => !(l.equipeIds || []).length || l.equipeIds.includes(p.id) || p.id === r.vendedorId).map(p => ({ v: p.id, n: p.nome }))
+  const ops = temEquipe() ? equipeAtiva().filter(p => !(l.equipeIds || []).length || l.equipeIds.some(i => idCanon(i) === p.id) || p.id === idCanon(r.vendedorId)).map(p => ({ v: p.id, n: p.nome }))
     : [...new Set(String(l.equipe || '').split(/[,;/]/).map(x => x.trim()).filter(Boolean))].map(n => ({ v: 'nome:' + n, n }));
   return `<div class="row"><h3 class="grow">Venda esquecida</h3><button class="iconbtn" data-a="fechar">✕</button></div>
   <p class="muted small">Para a venda que o vendedor não lançou. Ela entra no nome dele, na data e no show certos, marcada como lançada por você. Vale até encerrar.</p>
@@ -751,7 +762,7 @@ function vConfig() {
   const ocultos = `<input type="hidden" name="vendedor" value="${esc(S.cfg.vendedor || c?.nome || '')}"><input type="hidden" name="caixa" value="${esc(S.cfg.caixa || '')}"><input type="hidden" name="caixaCod" value="${esc(S.cfg.caixaCod || '')}">`;
   if (!g) return topo('Configurações', '', true) + `<main>${resumo}<form data-f="cfg"><div class="card"><h2>Na hora da venda</h2>${tap}${ocultos}
   <button class="btn primary block">Salvar</button></div></form>${pessoa}</main>`;
-  const equipe = (S.equipe || []).filter(p => p.ativo !== false).map(p => `<div class="line"><div class="grow"><b>${esc(p.nome)}</b><div class="muted small">${p.crm ? 'vende em show no CRM' + (p.nomeTiny ? ' · Tiny: ' + esc(p.nomeTiny) : '') : 'fora do CRM'}</div></div>${p.crm ? '' : `<button type="button" class="btn" style="min-height:40px" data-a="ativoVend" data-id="${p.id}">Desativar</button>`}</div>`).join('');
+  const equipe = (S.equipe || []).filter(p => p.ativo !== false || !p.crm).map(p => `<div class="line"><div class="grow"><b>${esc(p.nome)}</b><div class="muted small">${p.crm ? 'vende em show no CRM' + (p.nomeTiny ? ' · Tiny: ' + esc(p.nomeTiny) : '') : 'fora do CRM'}</div></div>${p.crm ? '' : `<button type="button" class="btn" style="min-height:40px" data-a="ativoVend" data-id="${p.id}">${p.ativo === false ? 'Reativar' : 'Desativar'}</button>`}</div>`).join('');
   return topo('Configurações', '', true) + `<main>${resumo}<form data-f="cfg">
   <div class="card"><h2>Na hora da venda</h2>${tap}</div>
   <div class="card"><h2>Este caixa</h2>
@@ -1310,6 +1321,7 @@ const A = {
     try { const d = await Conta.login('codigo', { email }); S.cfg.ultimoEmail = email; saveCfg(); S.login = { email, aviso: d.aviso }; render(); setTimeout(() => $('#entCod')?.focus(), 60); } catch (x) { toast('Não consegui enviar: ' + x.message, null, true); } },
   entReenviar: async () => { const email = S.login?.email; if (!email) return; try { await Conta.login('codigo', { email }); toast('Se o e-mail for da equipe, um código novo chega em instantes'); } catch (x) { toast(x.message, null, true); } },
   entVoltar: () => { S.login = null; render(); },
+  entAnterior: () => { const a = S.cfg.anterior; if (!a) return; if (a.conta) S.cfg.conta = a.conta; else S.cfg.semLogin = a.semLogin; S.cfg.anterior = null; S.login = null; saveCfg(); render(); toast('Voltou como estava. Para enviar as vendas, pode ser preciso entrar de novo com internet.'); },
   entCodigo: async () => {
     const cod = String($('#entCod')?.value || '').replace(/\D/g, ''); if (cod.length < 6) { toast('Digite o código do e-mail', null, true); return; }
     toast('Entrando…');
@@ -1318,7 +1330,7 @@ const A = {
   entSemLogin: async () => { if (await entrarGestor()) { S.cfg.semLogin = now(); saveCfg(); render(); if (temEquipe()) { S.sheet = { k: 'quem' }; renderSheet(); toast('Escolha quem vai vender neste celular'); } } },
   contaTrocar: async () => { if (!navigator.onLine && (S.cfg.conta || S.cfg.semLogin)) { toast('Sem internet não dá para entrar de novo. Troque de pessoa quando tiver sinal.', null, true); return; }
     const ok = await perguntar({ titulo: 'Trocar de pessoa?', texto: 'Este celular volta para a tela de entrada, e a próxima pessoa entra com o próprio e-mail (precisa de internet). Vendas e lotes guardados continuam aqui.', semInput: true, ok: 'Trocar', perigo: true }); S.sheet = null;
-    if (ok) { await Conta.sair(); S.cfg.semLogin = null; saveCfg(); Perfil.ate = 0; S.view = 'home'; S.login = null; } render(); },
+    if (ok) { const ant = { conta: S.cfg.conta || null, semLogin: S.cfg.semLogin || null }; await Conta.sair(); S.cfg.semLogin = null; S.cfg.anterior = ant.conta || ant.semLogin ? ant : null; saveCfg(); Perfil.ate = 0; S.view = 'home'; S.login = null; } render(); },
   pessoaNova: async () => {
     const nome = String(await perguntar({ titulo: 'Cadastrar pessoa nova', texto: 'Ela entra no PDV com o próprio e-mail.', ph: 'nome (como vai aparecer)', obrig: true, ok: 'Próximo' }) || '').trim(); S.sheet = null; if (!nome) return render();
     const email = String(await perguntar({ titulo: `E-mail de ${nome}`, texto: 'É para onde vai o código de entrada.', ph: 'e-mail', obrig: true, ok: 'Próximo' }) || '').trim(); S.sheet = null; if (!email) return render();
@@ -1394,17 +1406,17 @@ const A = {
   rmPag: e => { S.pagamentos.splice(+e.dataset.i, 1); renderSheet(); },
   dividir: async () => { const v = await perguntar({ titulo: 'Quanto vai na 1ª forma?', tipo: 'num', ok: 'OK' }); S.sheet = { k: 'pagar', parcial: v ? num(v) : null }; renderSheet(); },
   finalizar: async () => {
-    if (temEquipe() && !sessao() && (!gestor() || !S.cfg.conta)) { if (gestor()) { S.sheet = { k: 'quem' }; renderSheet(); toast('Escolha quem está vendendo', null, true); } else { toast('Entre com o seu e-mail para vender (ou chame o gestor)', null, true); render(); } return; }
+    if (!(S.retro && S.retro.loteId === lote()?.id && gestor()) && temEquipe() && !sessao() && (!gestor() || !S.cfg.conta)) { if (gestor()) { S.sheet = { k: 'quem' }; renderSheet(); toast('Escolha quem está vendendo', null, true); } else { toast('Entre com o seu e-mail para vender (ou chame o gestor)', null, true); render(); } return; }
     const l = lote(); const rt = S.retro && S.retro.loteId === l.id && gestor() ? S.retro : null;
     const sh = rt ? (l.shows || []).find(x => x.id === rt.showId) || showAtual(l) : showAtual(l); const cx = codCaixa();
     // número sequencial por caixa dentro do lote (C1-1, C1-2…): cada celular numera o seu, sem repetir entre caixas
     const num = 1 + Math.max(0, ...S.vendas.filter(x => x.loteId === l.id && x.cx === cx).map(x => x.num || 0));
     const v = { id: uid(), num, cx, loteId: l.id, showId: sh?.id, ts: rt ? rt.ts : now(), itens: S.cart.map(c => ({ sku: c.sku, qtd: c.qtd, preco: c.preco, ...(c.semSaldo ? { semSaldo: c.semSaldo } : {}) })),
       desconto: S.cartDesc, descMotivo: S.cartDesc ? S.cartDescMotivo : '', pagamentos: S.pagamentos.map(p => ({ forma: p.forma, valor: p.valor, ...(p.parcelas ? { parcelas: p.parcelas } : {}), ...(p.nome ? { nome: p.nome } : {}), ...(p.tap ? { tap: p.tap } : {}) })),
-      troco: S.pagamentos.reduce((a, p) => a + (p.troco || 0), 0), vendedor: rt ? rt.nome : nomeVendedor(), vendedorId: rt ? rt.vendedorId : sessao()?.id || '', caixa: S.cfg.caixa, aparelho: S.cfg.aparelho, status: 'ok',
+      troco: S.pagamentos.reduce((a, p) => a + (p.troco || 0), 0), ...(!rt && S.cfg.sessao?.porGestor && sessao()?.id === S.cfg.sessao.id ? { lancadoPor: S.cfg.sessao.porGestor } : {}), vendedor: rt ? rt.nome : nomeVendedor(), vendedorId: rt ? rt.vendedorId : sessao()?.id || '', caixa: S.cfg.caixa, aparelho: S.cfg.aparelho, status: 'ok',
       ...(rt ? { retro: { por: S.cfg.vendedor || 'gestor', em: now() } } : {}) };
     S.vendas.push(v); await DB.put('vendas', v);
-    if (!rt && S.cfg.sessao?.porGestor && !S.cfg.conta) { S.cfg.sessao.em = now(); saveCfg(); } // celular sem login: 12 h contadas da última venda
+    if (!rt && S.cfg.sessao?.porGestor) { S.cfg.sessao.em = now(); saveCfg(); } // 12 h contadas da última venda
     const bk = { cart: S.cart, d: S.cartDesc };
     S.cart = []; S.cartDesc = 0; S.pagamentos = []; S.sheet = null; vibrate([20, 40, 20]); render();
     toast(`Venda ${numVenda(v)} registrada · ${brl(totalVenda(v).liq)}`, async () => { v.status = 'cancelada'; v.motivoCanc = 'desfeita logo após o registro'; v.canceladaEm = now(); await DB.put('vendas', v); S.cart = bk.cart; S.cartDesc = bk.d; render(); });
@@ -1524,6 +1536,7 @@ async function definirPinVend(p) {
 // movimento de carga manual reaproveita o sheet de movimentos
 async function salvarMov(fd) {
   const l = lote(); const st = S.sheet; const qtd = Math.max(1, Math.round(num(fd.get('qtd'))));
+  if (st.tipo !== '__carga' && temEquipe() && !sessao() && (!gestor() || !S.cfg.conta)) { if (gestor()) { S.sheet = { k: 'quem' }; renderSheet(); toast('Escolha quem está lançando', null, true); } else { toast('Entre com o seu e-mail (ou chame o gestor)', null, true); S.sheet = null; render(); } return; }
   if (st.tipo === '__carga') { l.carga[st.sku] = (l.carga[st.sku] || 0) + qtd; await saveLote(l); S.sheet = { k: 'mov', tipo: '__carga' }; render(); toast(`Carga: +${qtd} ${st.sku}`); return; }
   const m = { id: uid(), loteId: l.id, showId: showAtual(l)?.id, ts: now(), tipo: st.tipo, sku: st.sku, qtd, autorizou: fd.get('autorizou') || '', obs: fd.get('obs') || '', quem: nomeVendedor(), vendedorId: sessao()?.id || '', caixa: S.cfg.caixa, status: 'ok' };
   S.movs.push(m); await DB.put('movs', m); S.sheet = null; vibrate(15); render();
@@ -1961,12 +1974,12 @@ addEventListener('online', () => { render(); Sinc.ciclo(); }); addEventListener(
   const [ps, ls, vs, ms, meta] = await Promise.all(['produtos', 'lotes', 'vendas', 'movs', 'meta'].map(s => DB.all(s)));
   ps.forEach(p => S.produtos.set(p.sku, p)); S.lotes = ls; S.vendas = vs; S.movs = ms;
   // v2.3: com sinal fraco, não espera a rede para abrir (no máximo 1,5 s; o service worker responde do cache)
-  try { S.miniaturas = await Promise.race([fetch('fotos/indice.json').then(r => r.json()), new Promise((_, ko) => setTimeout(() => ko(new Error('lento')), 1500))]); } catch (e) { S.miniaturas = { skus: {} }; caches?.match('fotos/indice.json').then(r => r && r.json()).then(j => { if (j) { S.miniaturas = j; if (!S.sheet) render(); } }).catch(() => { }); }
+  try { S.miniaturas = await Promise.race([fetch('fotos/indice.json').then(r => r.json()), new Promise((_, ko) => setTimeout(() => ko(new Error('lento')), 1500))]); } catch (e) { S.miniaturas = { skus: {} }; globalThis.caches?.match('fotos/indice.json').then(r => r && r.json()).then(j => { if (j) { S.miniaturas = j; if (!S.sheet) render(); } }).catch(() => { }); }
   const cu = meta.find(m => m.k === 'custos'); if (cu) { S.custos = cu.v || {}; S.custosInfo = { em: cu.em, arq: cu.arq }; }
   const eq = meta.find(m => m.k === 'equipe'); if (eq) { S.equipe = eq.v || []; S.equipeEm = eq.em; }
   const tb = meta.find(m => m.k === 'tabela'); if (tb) { S.tabela = tb.v || {}; S.tabelaInfo = { em: tb.em, arq: tb.arq }; }
   const cfg = meta.find(m => m.k === 'cfg'); if (cfg) S.cfg = { ...S.cfg, ...cfg.v, taxas: { ...S.cfg.taxas, ...(cfg.v.taxas || {}) } };
-  if (S.cfg.sessao && !S.cfg.sessao.porGestor) { S.cfg.sessao = null; saveCfg(); } // v2.3: sessão de PIN de vendedor não existe mais
+  if (S.cfg.sessao && !S.cfg.sessao.porGestor) { if (!S.cfg.conta && S.cfg.semLogin) S.cfg.sessao.porGestor = 'gestor (PIN, v2.2)'; else S.cfg.sessao = null; saveCfg(); } // v2.3: sessão de PIN de vendedor não existe mais
   if (!S.cfg.aparelho) { S.cfg.aparelho = uid(); saveCfg(); }
   if (!S.cfg.das) { S.cfg.das = DAS_MODELAGEM.pct; S.cfg.dasRef = `${DAS_MODELAGEM.ref} · ${DAS_MODELAGEM.fonte}`; saveCfg(); }
   const sc = meta.find(m => m.k === 'sinc'); if (sc) Sinc.st = { ...Sinc.st, ...sc.v }; Sinc.cont = Math.max(0, ...Object.values(Sinc.st.pend));

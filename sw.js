@@ -10,7 +10,7 @@ self.addEventListener('install', e => {
   // guarda o app e todas as miniaturas dos produtos: funcionam offline desde a instalação
   e.waitUntil(caches.open(APP).then(async c => {
     // v2.3: os arquivos do app são obrigatórios (se faltar um, a versão antiga continua valendo); bibliotecas e fotos são opcionais
-    await c.addAll(ARQ.filter(u => !u.startsWith('http')));
+    await c.addAll(ARQ.filter(u => !u.startsWith('http')).map(u => new Request(u, { cache: 'reload' })));
     await Promise.all(ARQ.filter(u => u.startsWith('http')).map(u => c.add(u).catch(() => null)));
     try { const ind = await (await fetch('fotos/indice.json', { cache: 'no-cache' })).json(); await c.put('fotos/indice.json', new Response(JSON.stringify(ind), { headers: { 'Content-Type': 'application/json' } }));
       await Promise.all([...new Set(Object.values(ind.skus || {}))].map(f => c.add('fotos/' + f).catch(() => null))); } catch (err) { }
@@ -36,7 +36,7 @@ self.addEventListener('fetch', e => {
   const req = r.mode === 'navigate' ? new Request(r.url, { cache: 'no-cache', credentials: 'same-origin' }) : (u.origin === location.origin ? new Request(r, { cache: 'no-cache' }) : r);
   const doCache = () => caches.match(r.url, { ignoreSearch: true });
   // bibliotecas de versão fixa (CDN): cache primeiro
-  if (u.origin !== location.origin) { e.respondWith(doCache().then(m => m || fetch(r).then(res => { if (res.ok || res.type === 'opaque') { const cp = res.clone(); caches.open(APP).then(c => c.put(r.url, cp)); } return res; }))); return; }
+  if (u.origin !== location.origin) { e.respondWith(doCache().then(m => m || fetch(new Request(r.url, { mode: 'cors', credentials: 'omit' })).then(res => { if (res.ok) { const cp = res.clone(); caches.open(APP).then(c => c.put(r.url, cp)); } return res; }).catch(() => fetch(r)))); return; }
   // app: rede primeiro, mas com sinal fraco usa o cache depois de 3 s (a rede continua e atualiza o cache para a próxima vez)
   const rede = fetch(req).then(res => { if (res.ok) { const cp = res.clone(); caches.open(APP).then(c => c.put(r.url, cp)); } return res; });
   e.respondWith(new Promise(resolve => {
