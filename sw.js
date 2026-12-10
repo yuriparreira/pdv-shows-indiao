@@ -1,5 +1,5 @@
 // Service worker: guarda o app para abrir sem internet e as fotos dos produtos.
-const APP = 'pdv-app-v44';
+const APP = 'pdv-app-v45';
 const FOTOS = '6c763daa8b'; // versão das miniaturas (atualizada por fotos/gerar_miniaturas.py)
 const ARQ = ['./', 'index.html', 'app.js', 'manifest.webmanifest', 'icon.svg',
   'marca/logo-negativo.svg', 'marca/logo-positivo.svg', 'marca/JockeyOne-Regular.ttf', 'marca/FamiljenGrotesk-VariableFont_wght.ttf',
@@ -9,7 +9,9 @@ const ARQ = ['./', 'index.html', 'app.js', 'manifest.webmanifest', 'icon.svg',
 self.addEventListener('install', e => {
   // guarda o app e todas as miniaturas dos produtos: funcionam offline desde a instalação
   e.waitUntil(caches.open(APP).then(async c => {
-    await Promise.all(ARQ.map(u => c.add(u).catch(() => null)));
+    // v2.3: os arquivos do app são obrigatórios (se faltar um, a versão antiga continua valendo); bibliotecas e fotos são opcionais
+    await c.addAll(ARQ.filter(u => !u.startsWith('http')));
+    await Promise.all(ARQ.filter(u => u.startsWith('http')).map(u => c.add(u).catch(() => null)));
     try { const ind = await (await fetch('fotos/indice.json', { cache: 'no-cache' })).json(); await c.put('fotos/indice.json', new Response(JSON.stringify(ind), { headers: { 'Content-Type': 'application/json' } }));
       await Promise.all([...new Set(Object.values(ind.skus || {}))].map(f => c.add('fotos/' + f).catch(() => null))); } catch (err) { }
   }).then(() => self.skipWaiting()));
@@ -32,6 +34,15 @@ self.addEventListener('fetch', e => {
   if (u.origin !== location.origin && u.hostname !== 'cdnjs.cloudflare.com' && u.hostname !== 'cdn.jsdelivr.net') return;
   // app: rede primeiro, revalidando com o servidor (versão nova chega na primeira abertura com internet); offline usa o cache
   const req = r.mode === 'navigate' ? new Request(r.url, { cache: 'no-cache', credentials: 'same-origin' }) : (u.origin === location.origin ? new Request(r, { cache: 'no-cache' }) : r);
-  e.respondWith(fetch(req).then(res => { if (res.ok || res.type === 'opaque') { const cp = res.clone(); caches.open(APP).then(c => c.put(r.url, cp)); } return res; })
-    .catch(() => caches.match(r.url, { ignoreSearch: true }).then(m => m || caches.match('index.html'))));
+  const doCache = () => caches.match(r.url, { ignoreSearch: true });
+  // bibliotecas de versão fixa (CDN): cache primeiro
+  if (u.origin !== location.origin) { e.respondWith(doCache().then(m => m || fetch(r).then(res => { if (res.ok || res.type === 'opaque') { const cp = res.clone(); caches.open(APP).then(c => c.put(r.url, cp)); } return res; }))); return; }
+  // app: rede primeiro, mas com sinal fraco usa o cache depois de 3 s (a rede continua e atualiza o cache para a próxima vez)
+  const rede = fetch(req).then(res => { if (res.ok) { const cp = res.clone(); caches.open(APP).then(c => c.put(r.url, cp)); } return res; });
+  e.respondWith(new Promise(resolve => {
+    let feito = false; const fim = x => { if (!feito && x) { feito = true; resolve(x); } };
+    const t = setTimeout(() => doCache().then(fim), 3000);
+    rede.then(res => { clearTimeout(t); fim(res); })
+      .catch(() => { clearTimeout(t); doCache().then(m => m || caches.match('index.html')).then(m => fim(m || Response.error())); });
+  }));
 });
