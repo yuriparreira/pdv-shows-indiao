@@ -13,6 +13,7 @@ const fmtDT = iso => iso ? new Date(iso).toLocaleString('pt-BR', { day: '2-digit
 const fmtD = d => d ? d.split('-').reverse().join('/') : '';
 // data da "noite" do show: antes do meio-dia ainda é a noite de ontem (CORTE_H)
 const dataNoite = () => { const d = new Date(Date.now() - 12 * 3600e3); d.setMinutes(d.getMinutes() - d.getTimezoneOffset()); return d.toISOString().slice(0, 10); };
+const noiteDe = ts => { const d = new Date(new Date(ts).getTime() - 12 * 3600e3); d.setMinutes(d.getMinutes() - d.getTimezoneOffset()); return d.toISOString().slice(0, 10); };
 const today = () => { const d = new Date(); d.setMinutes(d.getMinutes() - d.getTimezoneOffset()); return d.toISOString().slice(0, 10); };
 const norm = s => String(s ?? '').normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/[^\x20-\x7e]/g, '').toLowerCase().trim();
 const vibrate = ms => { try { navigator.vibrate && navigator.vibrate(ms); } catch (e) { } };
@@ -282,7 +283,7 @@ async function entrarVendedor(id) {
   render(); toast(`Vendendo como ${p.nome} (lançado pelo gestor)`); return true;
 }
 const ABAS_VENDEDOR = ['vender', 'vendas', 'movs', 'contagem'];
-const SO_GESTOR = new Set(['trocarVendedor', 'entrarComo', 'sairVendedor', 'importarCaixa', 'destravar', 'fecharLote', 'corrigirData', 'precoItem', 'reabrirFin', 'concluirFin', 'enviarConfig', 'backupTudo',
+const SO_GESTOR = new Set(['trocarVendedor', 'entrarComo', 'sairVendedor', 'importarCaixa', 'destravar', 'fecharLote', 'confData', 'precoItem', 'reabrirFin', 'concluirFin', 'enviarConfig', 'backupTudo',
   'novaDesp', 'rmDesp', 'novoAjuste', 'rmAjuste', 'addOutro', 'rmOutro', 'csvTiny', 'tinyCsv', 'pdf', 'cancelarVenda', 'cancelarMov', 'contarCarga', 'reimportarCarga', 'excluirLote', 'restaurarLote', 'precoModelo', 'baixarFotos', 'ajusteDeTx', 'addVend', 'pinVend', 'ativoVend', 'contaEntrar', 'contaSair', 'addVendCrm', 'pessoaNova', 'retro', 'vendaAchada']);
 const precisaGestor = el => { const a = el.dataset.a; return SO_GESTOR.has(a) || (a === 'ir' && el.dataset.v === 'catalogo') || (a === 'tab' && !ABAS_VENDEDOR.includes(el.dataset.t)); };
 const saveLote = l => { l.atualizado = now(); return DB.put('lotes', l); };
@@ -887,16 +888,42 @@ function tVender(l) {
       <div class="t"><div class="muted small" style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(curto(m.nome)[0])}</div><div class="n">${esc(curto(m.nome)[1])}</div><div class="p">${pr ? brl(pr) : '<span class="muted">sem preço</span>'}${pr && fontePreco(m.skus[0])[0] === 'erp' ? ' <span class="pill" title="Sem preço na tabela Shows e Eventos">ERP</span>' : ''}</div></div></button>`; }).join('') || '<div class="empty">Nada encontrado.</div>'}</div>`;
 }
 const foto = (src, cls) => `<span class="${cls}">${src ? `<img src="${esc(src)}" alt="" loading="lazy" onerror="this.remove()">` : ''}</span>`;
-// avisa quando a data do show atual não bate com a noite de agora (show esquecido ou data do calendário)
+// v2.4 (Yuri, 21/12): venda ou bonificação com a data do show diferente da noite de agora só passa com confirmação.
+// O show atual é do lote e muda pela sincronização (outro celular pode trocar); a confirmação é de cada celular.
+const showDiverge = sh => !!sh && sh.data !== dataNoite();
+const showsDaNoite = (l, sh) => (l.shows || []).filter(s => s.data === dataNoite() && s.id !== sh?.id);
+function showConfirmado(l, sh) { const c = S.cfg.confShow; return !!c && c.loteId === l.id && c.showId === sh.id && c.noite === dataNoite() && (!c.uma || Date.now() - c.uma < 15 * 60e3); }
+// segue direto se a data bate ou se já foi confirmado; senão abre a pergunta e só continua com a resposta
+function garantirShow(pago) {
+  const l = lote(); const sh = l && showAtual(l); if (!sh || !showDiverge(sh) || showConfirmado(l, sh)) return Promise.resolve(true);
+  return new Promise(res => { $('#toast')?.remove(); S.sheet = { k: 'confShow', showId: sh.id, pago: !!pago, res }; vibrate([60, 60, 60]); renderSheet(); });
+}
+// havendo show cadastrado para a noite de agora, a confirmação de outro show vale para um lançamento só
+async function gastarConfShow() {
+  if (!S.cfg.confShow?.uma) return; S.cfg.confShow = null; await saveCfg();
+  const l = lote(); const hoje = showsDaNoite(l, showAtual(l)); if (hoje.length === 1) { l.showAtual = hoje[0].id; await saveLote(l); } // volta para o show de hoje
+}
+const textoDiverge = sh => !sh.data ? `O show de <b>${esc(sh.cidade)}/${esc(sh.uf)}</b> está sem data.`
+  : `O show marcado é <b>${esc(sh.cidade)}/${esc(sh.uf)}</b>, de <b>${fmtD(sh.data)}</b>, mas agora é a noite de <b>${fmtD(dataNoite())}</b>.`;
+function shConfShow() {
+  const l = lote(); const pago = S.sheet.pago; const sh = (l.shows || []).find(s => s.id === S.sheet.showId) || showAtual(l); const daNoite = showsDaNoite(l, sh);
+  const demais = (l.shows || []).filter(s => s.id !== sh.id && !daNoite.includes(s));
+  const usado = S.vendas.some(v => v.loteId === l.id && v.showId === sh.id && v.status !== 'cancelada') || S.movs.some(m => m.loteId === l.id && m.showId === sh.id && m.status !== 'cancelada');
+  const bt = (s, txt, cls = '') => `<button class="btn ${cls} block" style="min-height:56px;margin-bottom:8px" data-a="confUsar" data-id="${s.id}">${txt} ${esc(s.cidade)}/${esc(s.uf)}${s.data ? ' · ' + fmtD(s.data) : ''}</button>`;
+  return `<div class="row"><h3 class="grow">⚠ Em qual show foi?</h3><button class="iconbtn" data-a="fechar" aria-label="Fechar">✕</button></div>
+  <p>${textoDiverge(sh)}</p><p class="muted small">Escolha o show para continuar. ${pago ? 'O pagamento já informado continua guardado.' : 'Nada foi registrado ainda.'}</p>
+  ${daNoite.map(o => bt(o, 'Foi em', 'primary')).join('')}
+  ${daNoite.length || pago ? '' : '<button class="btn primary block" style="min-height:56px;margin-bottom:8px" data-a="confNovo">Estou em outra cidade: cadastrar o show</button>'}
+  ${bt(sh, 'Foi mesmo em')}${demais.map(o => bt(o, 'Foi em')).join('')}
+  ${!daNoite.length && !usado && gestor() ? `<button class="btn block" style="min-height:48px;margin-bottom:8px" data-a="confData">A data de ${esc(sh.cidade)} está errada: mudar para ${fmtD(dataNoite())}</button>` : ''}
+  ${daNoite.length ? '<p class="muted small">Se escolher um show de outra data, a confirmação vale só para este lançamento.</p>' : ''}
+  ${sh.data > dataNoite() ? '<p class="muted small">Show que começa depois da meia-noite usa a data da véspera.</p>' : ''}`;
+}
 function alertaData(l) {
-  const sh = showAtual(l); if (!sh?.data || l.status !== 'aberto') return '';
-  const dn = dataNoite(); if (sh.data === dn || (sh.dataConferida || '') === dn) return '';
-  const outro = (l.shows || []).find(s => s.data === dn && s.id !== sh.id);
-  const txt = sh.data > dn ? `O show atual (${esc(sh.cidade)}) está com data ${fmtD(sh.data)}, mas agora ainda é a noite de ${fmtD(dn)}. Show que começa depois da meia-noite usa a data da véspera.`
-    : `O show atual (${esc(sh.cidade)}) é de ${fmtD(sh.data)}, mas agora é a noite de ${fmtD(dn)}.`;
-  return `<div class="warn">⚠ ${txt}<div class="grid2" style="margin-top:8px">
-    ${outro ? `<button class="btn" style="min-height:44px" data-a="usarShow" data-id="${outro.id}">Usar ${esc(outro.cidade)}/${outro.uf}</button>` : `<button class="btn" style="min-height:44px" data-a="corrigirData" data-d="${dn}">Mudar para ${fmtD(dn)}</button>`}
-    <button class="btn" style="min-height:44px" data-a="dataCerta" data-d="${dn}">A data está certa</button></div></div>`;
+  const sh = showAtual(l); if (!sh || l.status !== 'aberto' || !showDiverge(sh) || (S.retro && S.retro.loteId === l.id)) return '';
+  if (showConfirmado(l, sh) && !S.cfg.confShow.uma) return `<div class="warn">⚠ Lançando em <b>${esc(sh.cidade)}/${esc(sh.uf)}</b> (${fmtD(sh.data)}), confirmado neste celular. <button class="btn block" style="min-height:44px;margin-top:8px" data-a="sheetShow">Trocar show</button></div>`;
+  return `<div class="warn">⚠ ${textoDiverge(sh)} O app vai pedir a confirmação antes de cobrar.
+    <button class="btn block" style="min-height:44px;margin-top:8px" data-a="confAbrir">Conferir o show agora</button></div>`;
 }
 function cartBar() {
   const itens = S.cart.reduce((a, c) => a + c.qtd, 0); const tot = S.cart.reduce((a, c) => a + c.qtd * c.preco, 0) - S.cartDesc;
@@ -1156,7 +1183,7 @@ function renderSheet() {
   if (!el) { el = document.createElement('div'); el.id = 'sheet'; el.className = 'scrim'; document.body.appendChild(el); }
   const k = S.sheet.k; let h = '';
   if (k === 'modelo') h = shModelo(); if (k === 'cart') h = shCart(); if (k === 'pagar') h = shPagar(); if (k === 'show') h = shShow();
-  if (k === 'mov') h = shMov(); if (k === 'texto') h = shTexto(); if (k === 'cargaPrev') h = shCargaPrev(); if (k === 'ajuste') h = shAjuste(); if (k === 'despesa') h = shDespesa(); if (k === 'reimport') h = shReimport(); if (k === 'perfil') h = shPerfil(); if (k === 'quem') h = shQuem(); if (k === 'retro') h = shRetro();
+  if (k === 'mov') h = shMov(); if (k === 'texto') h = shTexto(); if (k === 'cargaPrev') h = shCargaPrev(); if (k === 'ajuste') h = shAjuste(); if (k === 'despesa') h = shDespesa(); if (k === 'reimport') h = shReimport(); if (k === 'perfil') h = shPerfil(); if (k === 'quem') h = shQuem(); if (k === 'retro') h = shRetro(); if (k === 'confShow') h = shConfShow();
   el.innerHTML = `<div class="sheet" role="dialog"><div class="grab"></div>${h}</div>`;
 }
 function shModelo() {
@@ -1385,7 +1412,9 @@ const A = {
     if (d > 0) { const m = await perguntar({ titulo: 'Motivo do desconto', ok: 'Aplicar', obrig: true, chips: ['Leva 2+', 'Peça com defeito', 'Equipe/parceiro', 'Negociação'] }); if (!m) { S.sheet = { k: 'cart' }; render(); return; } S.cartDescMotivo = m; }
     S.cartDesc = d; S.sheet = { k: 'cart' }; render();
   },
-  cobrar: () => { if (!S.cart.length) return; if (S.cart.some(c => !c.preco)) { toast('Há peça sem preço. Toque no preço no carrinho.', null, true); S.sheet = { k: 'cart' }; render(); return; } S.pagamentos = []; S.sheet = { k: 'pagar' }; render(); },
+  cobrar: async () => { if (!S.cart.length) return; if (S.cart.some(c => !c.preco)) { toast('Há peça sem preço. Toque no preço no carrinho.', null, true); S.sheet = { k: 'cart' }; render(); return; }
+    if (!(S.retro && S.retro.loteId === lote()?.id && gestor()) && !(await garantirShow())) return;
+    if (!S.cart.length) return; S.pagamentos = []; S.sheet = { k: 'pagar' }; render(); },
   forma: e => {
     const f = e.dataset.f; const tot = S.cart.reduce((a, c) => a + c.qtd * c.preco, 0) - S.cartDesc; const falta = +(tot - S.pagamentos.reduce((a, p) => a + p.valor, 0)).toFixed(2);
     const valor = S.sheet.parcial != null ? Math.min(S.sheet.parcial, falta) : falta;
@@ -1407,6 +1436,8 @@ const A = {
   dividir: async () => { const v = await perguntar({ titulo: 'Quanto vai na 1ª forma?', tipo: 'num', ok: 'OK' }); S.sheet = { k: 'pagar', parcial: v ? num(v) : null }; renderSheet(); },
   finalizar: async () => {
     if (!(S.retro && S.retro.loteId === lote()?.id && gestor()) && temEquipe() && !sessao() && (!gestor() || !S.cfg.conta)) { if (gestor()) { S.sheet = { k: 'quem' }; renderSheet(); toast('Escolha quem está vendendo', null, true); } else { toast('Entre com o seu e-mail para vender (ou chame o gestor)', null, true); render(); } return; }
+    // confere de novo: o show pode ter mudado pela sincronização entre cobrar e confirmar (os pagamentos continuam)
+    if (!(S.retro && S.retro.loteId === lote()?.id && gestor())) { const pg = S.pagamentos; if (!(await garantirShow(true))) { S.pagamentos = pg; S.sheet = { k: 'pagar' }; render(); return; } S.sheet = null; if (!S.cart.length) return; }
     const l = lote(); const rt = S.retro && S.retro.loteId === l.id && gestor() ? S.retro : null;
     const sh = rt ? (l.shows || []).find(x => x.id === rt.showId) || showAtual(l) : showAtual(l); const cx = codCaixa();
     // número sequencial por caixa dentro do lote (C1-1, C1-2…): cada celular numera o seu, sem repetir entre caixas
@@ -1415,7 +1446,7 @@ const A = {
       desconto: S.cartDesc, descMotivo: S.cartDesc ? S.cartDescMotivo : '', pagamentos: S.pagamentos.map(p => ({ forma: p.forma, valor: p.valor, ...(p.parcelas ? { parcelas: p.parcelas } : {}), ...(p.nome ? { nome: p.nome } : {}), ...(p.tap ? { tap: p.tap } : {}) })),
       troco: S.pagamentos.reduce((a, p) => a + (p.troco || 0), 0), ...(!rt && S.cfg.sessao?.porGestor && sessao()?.id === S.cfg.sessao.id ? { lancadoPor: S.cfg.sessao.porGestor } : {}), vendedor: rt ? rt.nome : nomeVendedor(), vendedorId: rt ? rt.vendedorId : sessao()?.id || '', caixa: S.cfg.caixa, aparelho: S.cfg.aparelho, status: 'ok',
       ...(rt ? { retro: { por: S.cfg.vendedor || 'gestor', em: now() } } : {}) };
-    S.vendas.push(v); await DB.put('vendas', v);
+    S.vendas.push(v); await DB.put('vendas', v); if (!rt) await gastarConfShow();
     if (!rt && S.cfg.sessao?.porGestor) { S.cfg.sessao.em = now(); saveCfg(); } // 12 h contadas da última venda
     const bk = { cart: S.cart, d: S.cartDesc };
     S.cart = []; S.cartDesc = 0; S.pagamentos = []; S.sheet = null; vibrate([20, 40, 20]); render();
@@ -1423,8 +1454,8 @@ const A = {
   },
   cancelarVenda: async e => { const v = S.vendas.find(x => x.id === e.dataset.id); const m = await perguntar({ titulo: `Cancelar venda ${numVenda(v)}?`, texto: 'A venda fica no histórico como cancelada e as peças voltam ao saldo. Estorne na maquininha se foi cartão ou Pix.', ph: 'motivo (obrigatório)', obrig: true, ok: 'Cancelar venda', perigo: true, chips: ['Lançada errada', 'Cliente desistiu', 'Pagamento recusado'] }); S.sheet = null; if (!m) return render(); v.status = 'cancelada'; v.motivoCanc = m; v.canceladaEm = now(); v.canceladaPor = nomeVendedor(); await DB.put('vendas', v); render(); toast('Venda cancelada'); },
   sheetShow: () => { S.sheet = { k: 'show' }; renderSheet(); },
-  usarShow: async e => { const l = lote(); l.showAtual = e.dataset.id; await saveLote(l); S.sheet = null; render(); toast('Show atual trocado'); },
-  novoMov: e => { S.sheet = { k: 'mov', tipo: e.dataset.t }; renderSheet(); },
+  usarShow: async e => { const l = lote(); l.showAtual = e.dataset.id; await saveLote(l); S.sheet = null; render(); const sh = showAtual(l); toast(showDiverge(sh) && l.status === 'aberto' ? `Atenção: ${sh.cidade} é de ${fmtD(sh.data)}` : 'Show atual trocado', null, showDiverge(sh) && l.status === 'aberto'); },
+  novoMov: async e => { const t = e.dataset.t; if (t !== '__carga' && !(await garantirShow())) return; S.sheet = { k: 'mov', tipo: t }; renderSheet(); },
   movModelo: e => { S.sheet = { k: 'modelo', m: e.dataset.m, modo: 'mov', tipo: S.sheet.tipo }; renderSheet(); },
   pickMov: e => { S.sheet = { k: 'mov', tipo: S.sheet.tipo, sku: skuFisico(e.dataset.s) }; renderSheet(); },
   movQtd: e => { const i = $('#sheet input[name=qtd]'); i.value = Math.max(1, num(i.value) + +e.dataset.d); },
@@ -1447,9 +1478,15 @@ const A = {
   sairVendedor: async () => { S.cfg.sessao = null; await saveCfg(); S.sheet = null; S.cart = []; render(); toast('Vendendo no seu nome de novo'); },
   perfil: () => { if (temEquipe() && (!(S.cfg.pinHash && gestor()) || gestorLogado())) { S.sheet = { k: 'perfil' }; renderSheet(); return; }
     if (S.cfg.pinHash && gestor()) { Perfil.ate = 0; if (vendedorLogado() && S.cfg.sessao?.porGestor) { S.cfg.sessao = null; saveCfg(); } S.view = S.view === 'lote' ? 'lote' : 'home'; if (!ABAS_VENDEDOR.includes(S.tab)) S.tab = 'vender'; render(); toast('Modo vendedor'); } else entrarGestor(); },
-  corrigirData: async e => { const l = lote(); const sh = showAtual(l); (l.historico ||= []).push({ ts: now(), acao: 'data do show corrigida', motivo: `${sh.cidade}: ${fmtD(sh.data)} → ${fmtD(e.dataset.d)}`, quem: nomeVendedor() });
-    sh.data = e.dataset.d; await saveLote(l); render(); toast('Data do show corrigida'); },
-  dataCerta: async e => { const l = lote(); showAtual(l).dataConferida = e.dataset.d; await saveLote(l); render(); },
+  confAbrir: () => { garantirShow().then(ok => { if (ok) { S.sheet = null; render(); } }); },
+  confUsar: async e => { const l = lote(); const { res } = S.sheet || {}; const sh = (l.shows || []).find(s => s.id === e.dataset.id); if (!sh) return;
+    if (l.showAtual !== sh.id) { l.showAtual = sh.id; await saveLote(l); }
+    S.cfg.confShow = showDiverge(sh) ? { loteId: l.id, showId: sh.id, noite: dataNoite(), ...(showsDaNoite(l, sh).length ? { uma: Date.now() } : {}) } : null; await saveCfg();
+    S.sheet = null; render(); toast(`Lançando em ${sh.cidade}/${sh.uf}`); res && res(true); },
+  confNovo: () => { const res = S.sheet?.res; S.sheet = { k: 'show' }; renderSheet(); res && res(false); },
+  confData: async () => { const l = lote(); const { res, showId } = S.sheet || {}; const sh = (l.shows || []).find(s => s.id === showId); if (!sh) return; const dn = dataNoite();
+    (l.historico ||= []).push({ ts: now(), acao: 'data do show corrigida', motivo: `${sh.cidade}: ${fmtD(sh.data)} → ${fmtD(dn)}`, quem: nomeVendedor() });
+    sh.data = dn; l.showAtual = sh.id; await saveLote(l); S.sheet = null; render(); toast('Data do show corrigida'); res && res(true); },
   addOutro: async () => { const l = lote(); fin(l).f.outros.push({ nome: '', valor: 0 }); await saveLote(l); render(); },
   rmOutro: async e => { const l = lote(); fin(l).f.outros.splice(+e.dataset.i, 1); await saveLote(l); render(); },
   ajusteDeTx: e => { const a = analiseInfinite(lote()); const t = a?.semPdv.find(x => x.id + x.t === e.dataset.tx); if (!t) return;
@@ -1538,8 +1575,9 @@ async function salvarMov(fd) {
   const l = lote(); const st = S.sheet; const qtd = Math.max(1, Math.round(num(fd.get('qtd'))));
   if (st.tipo !== '__carga' && temEquipe() && !sessao() && (!gestor() || !S.cfg.conta)) { if (gestor()) { S.sheet = { k: 'quem' }; renderSheet(); toast('Escolha quem está lançando', null, true); } else { toast('Entre com o seu e-mail (ou chame o gestor)', null, true); S.sheet = null; render(); } return; }
   if (st.tipo === '__carga') { l.carga[st.sku] = (l.carga[st.sku] || 0) + qtd; await saveLote(l); S.sheet = { k: 'mov', tipo: '__carga' }; render(); toast(`Carga: +${qtd} ${st.sku}`); return; }
-  const m = { id: uid(), loteId: l.id, showId: showAtual(l)?.id, ts: now(), tipo: st.tipo, sku: st.sku, qtd, autorizou: fd.get('autorizou') || '', obs: fd.get('obs') || '', quem: nomeVendedor(), vendedorId: sessao()?.id || '', caixa: S.cfg.caixa, status: 'ok' };
-  S.movs.push(m); await DB.put('movs', m); S.sheet = null; vibrate(15); render();
+  if (!(await garantirShow())) return;
+  const m = { id: uid(), loteId: l.id, showId: showAtual(lote())?.id, ts: now(), tipo: st.tipo, sku: st.sku, qtd, autorizou: fd.get('autorizou') || '', obs: fd.get('obs') || '', quem: nomeVendedor(), vendedorId: sessao()?.id || '', caixa: S.cfg.caixa, status: 'ok' };
+  S.movs.push(m); await DB.put('movs', m); await gastarConfShow(); S.sheet = null; vibrate(15); render();
   toast(`${MOV[m.tipo]}: ${qtd}× ${m.sku}`, async () => { m.status = 'cancelada'; m.motivoCanc = 'desfeito'; await DB.put('movs', m); render(); });
 }
 
@@ -1570,6 +1608,9 @@ document.addEventListener('submit', async ev => {
     let nome = p ? p.nome : sel.startsWith('nome:') ? sel.slice(5) : ''; if (!p && (sel === '__outro' || (fd.get('outro') || '').trim())) nome = (fd.get('outro') || '').trim();
     if (!nome) { toast('Informe o vendedor', null, true); return; }
     const ts = new Date(fd.get('ts')); if (isNaN(ts) || ts > new Date()) { toast('A data precisa ser de hoje ou de antes', null, true); return; }
+    const shR = (l.shows || []).find(x => x.id === fd.get('showId'));
+    if (shR && shR.data !== noiteDe(ts)) { const ok = await perguntar({ titulo: 'Data diferente do show', texto: `${shR.cidade}/${shR.uf} é de ${fmtD(shR.data)}, mas a venda está com ${fmtDT(ts.toISOString())}. Lançar nesse show mesmo assim?`, ok: 'Sim, é desse show', semInput: true });
+      if (!ok) { S.retro = { loteId: l.id, nome, vendedorId: p?.id || '', ts: ts.toISOString(), showId: fd.get('showId') }; S.sheet = { k: 'retro' }; renderSheet(); S.retro = null; return; } }
     S.retro = { loteId: l.id, nome, vendedorId: p?.id || '', ts: ts.toISOString(), showId: fd.get('showId') };
     S.cart = []; S.cartDesc = 0; S.pagamentos = []; S.sheet = null; S.tab = 'vender'; render(); toast(`Lançando em nome de ${nome}`); }
   if (k === 'despesa') { const l = lote(); const d = { id: uid(), cat: fd.get('cat'), showId: fd.get('showId') || '', tipo: fd.get('tipo'), valor: Math.abs(num(fd.get('valor'))), obs: (fd.get('obs') || '').trim(), quem: nomeVendedor(), ts: now() };
